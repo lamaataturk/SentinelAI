@@ -9,7 +9,7 @@ One row = one network flow. Every file that goes from the feature module to the 
 
 | Column | Type | Notes |
 |---|---|---|
-| `flow_id` | str | Unique, e.g. `f-000123`. Alerts cite it as `flow:f-000123`. |
+| `flow_id` | str | Unique, e.g. `f-fox-tcp_complete-0000123` (the fixtures use short IDs such as `f-000123`). Alerts cite it as `flow:<flow_id>`. |
 | `network` | str | AIT network name (fox, harrison, …). Used for the split by network. |
 | `start_time`, `end_time` | str | ISO 8601 UTC ending in `Z`. |
 | `src_ip`, `dst_ip` | str | **Kept.** Never dropped from the table, alerts or incidents. |
