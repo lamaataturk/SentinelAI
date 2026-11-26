@@ -15,7 +15,7 @@ import ipaddress
 
 # --- Context columns: always kept, travel with every row and into alerts ---
 ID_COLUMNS = [
-    "flow_id",      # str, unique per flow, e.g. "f-000123"; alerts cite it as "flow:f-000123"
+    "flow_id",      # str, unique per flow, e.g. "f-fox-tcp_complete-0000123" (fixtures: "f-000123"); alerts cite it as "flow:<flow_id>"
     "network",      # str, AIT network name (fox, harrison, ...); used for the split
     "start_time",   # ISO 8601 UTC, e.g. "2026-01-10T08:00:03Z"
     "end_time",     # ISO 8601 UTC

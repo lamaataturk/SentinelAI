@@ -1,4 +1,4 @@
-# Data pipeline (Habiba, H-1 to H-5): where everything is
+# Data pipeline (Habiba, H-1 to H-6): where everything is
 
 Run everything from the repo root. Data is never committed: `data/raw/` and `data/processed/` are git-ignored.
 
@@ -30,7 +30,8 @@ The H-1/H-2 scripts are copied exactly from the Colab notebook. Only the default
 |---|---|---|
 | [sentinelai/data/labeling.py](../../sentinelai/data/labeling.py) | H-3 | The labeling rule in code. |
 | [sentinelai/data/features.py](../../sentinelai/data/features.py) | H-4 | AIT Netflow rows → the ALL-1 feature table, with past-only 5-minute windows. |
-| [tests/test_h3_labeling.py](../../tests/test_h3_labeling.py), [tests/test_h4_features.py](../../tests/test_h4_features.py) | H-3, H-4 | Run with `pytest`. Helpers: [tests/ait_testdata.py](../../tests/ait_testdata.py). |
+| [sentinelai/data/split.py](../../sentinelai/data/split.py) | H-6 | Which networks are train, validation and test (`NETWORK_SPLIT`), `assign_split()` and `check_split()`. Same test networks as the Investigation Agent. |
+| [tests/test_h3_labeling.py](../../tests/test_h3_labeling.py), [tests/test_h4_features.py](../../tests/test_h4_features.py), [tests/test_h6_split.py](../../tests/test_h6_split.py) | H-3, H-4, H-6 | Run with `pytest`. Helpers: [tests/ait_testdata.py](../../tests/ait_testdata.py). |
 
 ## Other
 
