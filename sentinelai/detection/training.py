@@ -15,9 +15,10 @@ from sklearn.model_selection import train_test_split
 
 from sentinelai.detection.data import (
     FEATURE_COLUMNS,
+    H5_FEATURE_COLUMNS,
+    H5_TARGET_COLUMN,
     get_model_features,
     get_labels,
-    load_feature_table,
 )
 from sentinelai.detection.evaluation import (
     evaluate_predictions,
@@ -27,6 +28,7 @@ from sentinelai.detection.rules import apply_rules
 
 
 SEED = 42
+N_ESTIMATORS = 50
 TARGET_COLUMN = "label"
 
 
@@ -38,20 +40,31 @@ class DataSplit:
     mode: str
 
 
-def _get_target(df: pd.DataFrame) -> pd.Series:
-    """Use the agreed label column, with y fallback for legacy test data."""
+def _target_column(df: pd.DataFrame) -> str:
+    """Identify the target column for the active feature schema."""
+
+    if all(column in df.columns for column in H5_FEATURE_COLUMNS):
+        if H5_TARGET_COLUMN in df.columns:
+            return H5_TARGET_COLUMN
 
     if TARGET_COLUMN in df.columns:
-        return df[TARGET_COLUMN].astype(int)
+        return TARGET_COLUMN
 
-    if "y" in df.columns:
-        return df["y"].astype(int)
+    if H5_TARGET_COLUMN in df.columns:
+        return H5_TARGET_COLUMN
 
-    raise ValueError("Dataset must contain a 'label' target column.")
+    raise ValueError("Dataset must contain a 'label' or 'y' target column.")
+
+
+def _get_target(df: pd.DataFrame) -> pd.Series:
+    """Return the binary target for H5 or legacy data."""
+
+    column = _target_column(df)
+    return pd.to_numeric(df[column], errors="raise").astype(int)
 
 
 def _validate_split_input(df: pd.DataFrame) -> pd.Series:
-    """Validate the fields needed for splitting without enforcing model schema."""
+    """Validate the fields needed for splitting."""
 
     if not isinstance(df, pd.DataFrame):
         raise TypeError("Input must be a pandas DataFrame.")
@@ -111,7 +124,6 @@ def split_by_network(
 
     if "split" in df.columns:
         split_values = df["split"].astype(str).str.lower()
-
         required_splits = {"train", "validation", "test"}
 
         if set(split_values.unique()) != required_splits:
@@ -186,8 +198,6 @@ def split_by_network(
             mode = "automatic_network_holdout"
 
         elif len(unique_networks) == 1 and allow_development_row_split:
-            # Development-only fallback. This does not measure
-            # generalization to unseen networks.
             try:
                 train_df, remaining_df = train_test_split(
                     df,
@@ -237,10 +247,10 @@ def split_by_network(
 
 
 def _xy(df: pd.DataFrame):
-    """Prepare model inputs and target using the shared feature contract."""
+    """Prepare model inputs and target using the active feature schema."""
 
     X = get_model_features(df)
-    y = get_labels(df) if TARGET_COLUMN in df.columns else _get_target(df)
+    y = get_labels(df)
 
     return X.astype(float), y.astype(int)
 
@@ -252,15 +262,11 @@ def _positive_class_probabilities(model, X):
         raise ValueError("Trained model does not contain positive class 1.")
 
     positive_index = list(model.classes_).index(1)
-
     return model.predict_proba(X)[:, positive_index]
 
 
 def tune_random_forest(split: DataSplit, seed: int = SEED):
-    """Tune hyperparameters using training and validation only.
-
-    The test partition is not accessed during tuning.
-    """
+    """Tune hyperparameters using training and validation only."""
 
     X_train, y_train = _xy(split.train)
     X_validation, y_validation = _xy(split.validation)
@@ -271,7 +277,7 @@ def tune_random_forest(split: DataSplit, seed: int = SEED):
     for depth in (8, 16, None):
         for leaf in (1, 3, 5):
             model = RandomForestClassifier(
-                n_estimators=250,
+                n_estimators=N_ESTIMATORS,
                 class_weight="balanced",
                 max_depth=depth,
                 min_samples_leaf=leaf,
@@ -298,7 +304,6 @@ def tune_random_forest(split: DataSplit, seed: int = SEED):
                 })
 
             top = metrics[0]
-
             key = (
                 top["f1"],
                 top["precision"],
@@ -351,7 +356,7 @@ def fit_final_model(
 
     model.fit(X, y)
 
-    return model, list(FEATURE_COLUMNS)
+    return model, list(X.columns)
 
 
 def evaluate_test_once(
@@ -362,7 +367,6 @@ def evaluate_test_once(
     """Evaluate the final model on the untouched test partition once."""
 
     X_test, y_test = _xy(split.test)
-
     probabilities = _positive_class_probabilities(model, X_test)
 
     predictions = (
@@ -419,17 +423,35 @@ def save_model_bundle(
     params: dict,
     path: str | Path,
 ):
-    """Save the trained model and its feature contract metadata."""
+    """Save the trained model and active feature contract metadata."""
+
+    is_h5 = all(
+        column in getattr(model, "feature_names_in_", [])
+        for column in H5_FEATURE_COLUMNS
+    )
+
+    if is_h5:
+        feature_columns = list(H5_FEATURE_COLUMNS)
+        model_version = "sentinelai-h5-0.2-rf-1.0"
+        feature_source = "Habiba H5 feature contract v0.2"
+        target_column = H5_TARGET_COLUMN
+        use_ip_as_model_input = False
+    else:
+        feature_columns = list(FEATURE_COLUMNS)
+        model_version = "sentinelai-team-contract-rf-1.0"
+        feature_source = "sentinelai.contracts.features"
+        target_column = TARGET_COLUMN
+        use_ip_as_model_input = True
 
     bundle = {
         "model": model,
         "threshold": float(params["threshold"]),
-        "feature_columns": list(FEATURE_COLUMNS),
+        "feature_columns": feature_columns,
         "seed": SEED,
-        "model_version": "sentinelai-team-contract-rf-1.0",
-        "feature_source": "sentinelai.contracts.features",
-        "target_column": TARGET_COLUMN,
-        "use_ip_as_model_input": True,
+        "model_version": model_version,
+        "feature_source": feature_source,
+        "target_column": target_column,
+        "use_ip_as_model_input": use_ip_as_model_input,
     }
 
     output_path = Path(path)
@@ -451,7 +473,6 @@ def evaluate_rules_baseline(split: DataSplit):
     )
 
     target = _get_target(split.test)
-
     metrics = evaluate_predictions(target, predictions)
 
     return metrics, hits, predictions

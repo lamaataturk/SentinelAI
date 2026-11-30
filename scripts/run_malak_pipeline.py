@@ -35,7 +35,7 @@ def main():
     parser.add_argument(
         "--data",
         required=True,
-        help="Team-contract feature file (.csv or .parquet)",
+        help="H5 or legacy feature file (.csv or .parquet)"
     )
     parser.add_argument(
         "--output",
@@ -133,11 +133,12 @@ def main():
         rf_pred,
     ).astype(int)
 
-    hybrid_metrics = evaluate_predictions(
-        split.test["label"],
-        hybrid_pred,
-    )
+    target_column = "y" if "y" in split.test.columns else "label"
 
+    hybrid_metrics = evaluate_predictions(
+    split.test[target_column],
+    hybrid_pred,
+)
     comparison = pd.DataFrame([
         {"approach": "Rules-only", **rules_metrics},
         {"approach": "RF-only", **rf_metrics},
@@ -162,9 +163,9 @@ def main():
     )
 
     runtime = split.test.drop(
-        columns=["label", "label_raw"],
-        errors="ignore",
-    ).copy()
+    columns=["label", "label_raw", "y", "label_original"],
+    errors="ignore",
+).copy()
 
     alerts = agent.run(runtime)
 

@@ -1,9 +1,8 @@
 
 """M-2: Explainable rule-based network traffic detection.
 
-Rules use only fields defined in the shared SentinelAI feature contract.
-Thresholds are provisional development values and require validation
-against the real AIT dataset before final reporting.
+Supports H5 feature contract 0.2 and legacy team feature names.
+Rule thresholds remain provisional pending validation.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from collections.abc import Mapping
 import pandas as pd
 
 
-# Provisional thresholds from the M1-M6 development notebook.
 RULE_THRESHOLDS = {
     "many_ports_5min": 20,
     "dns_volume_high": 50,
@@ -23,32 +21,39 @@ RULE_THRESHOLDS = {
 RULE_DEFINITIONS = {
     "R-MANY-PORTS-5MIN": {
         "description": "Many distinct destination ports in a five-minute window",
-        "feature": "win5_distinct_dst_ports",
+        "feature": "w5_distinct_dst_ports",
         "threshold": RULE_THRESHOLDS["many_ports_5min"],
         "operator": ">=",
     },
     "R-DNS-VOLUME-HIGH": {
         "description": "High DNS request volume in a five-minute window",
-        "feature": "win5_dns_count",
+        "feature": "w5_dns_count",
         "threshold": RULE_THRESHOLDS["dns_volume_high"],
         "operator": ">=",
     },
     "R-DNS-LARGE-QUERY": {
         "description": "Large average DNS request size in a five-minute window",
-        "feature": "win5_dns_avg_bytes",
+        "feature": "w5_dns_mean_bytes",
         "threshold": RULE_THRESHOLDS["dns_large_query_avg_bytes"],
         "operator": ">=",
     },
+}
+
+FEATURE_ALIASES = {
+    "w5_distinct_dst_ports": "win5_distinct_dst_ports",
+    "w5_dns_count": "win5_dns_count",
+    "w5_dns_mean_bytes": "win5_dns_avg_bytes",
 }
 
 
 def _get_value(row, column: str) -> float:
     """Read a numeric feature from a dictionary or pandas Series."""
 
-    if isinstance(row, Mapping):
-        value = row.get(column, 0)
-    elif isinstance(row, pd.Series):
-        value = row.get(column, 0)
+    if isinstance(row, (Mapping, pd.Series)):
+        value = row.get(column, None)
+        if value is None:
+            legacy_name = FEATURE_ALIASES.get(column)
+            value = row.get(legacy_name, 0) if legacy_name else 0
     else:
         raise TypeError(
             "A rule input must be a dictionary or pandas Series."
@@ -67,8 +72,8 @@ def detect_rule_hits(row) -> list[str]:
     """Return the IDs of all rules triggered by one flow."""
 
     hits = []
-        # Backward compatibility for legacy tests using the old feature schema.
-     # Backward compatibility for legacy tests using the old feature schema.
+
+    # Legacy multi-port rule retained for backward compatibility.
     if (
         isinstance(row, (Mapping, pd.Series))
         and "w5_distinct_dst_ports" in row
@@ -76,62 +81,51 @@ def detect_rule_hits(row) -> list[str]:
     ):
         hits.append("R-MULTI-PORT-SCAN")
 
-    # Rule 1: many distinct destination ports.
-    distinct_ports = _get_value(
-        row,
-        "win5_distinct_dst_ports",
-    )
-
+    distinct_ports = _get_value(row, "w5_distinct_dst_ports")
     if distinct_ports >= RULE_THRESHOLDS["many_ports_5min"]:
         hits.append("R-MANY-PORTS-5MIN")
 
-    # Rule 2: high DNS request volume.
-    dns_count = _get_value(
-        row,
-        "win5_dns_count",
-    )
-
+    dns_count = _get_value(row, "w5_dns_count")
     if dns_count >= RULE_THRESHOLDS["dns_volume_high"]:
         hits.append("R-DNS-VOLUME-HIGH")
 
-    # Rule 3: unusually large average DNS request size.
-    dns_average_bytes = _get_value(
-        row,
-        "win5_dns_avg_bytes",
-    )
-
-    if dns_average_bytes >= RULE_THRESHOLDS[
-        "dns_large_query_avg_bytes"
-    ]:
+    dns_average_bytes = _get_value(row, "w5_dns_mean_bytes")
+    if dns_average_bytes >= RULE_THRESHOLDS["dns_large_query_avg_bytes"]:
         hits.append("R-DNS-LARGE-QUERY")
 
     return hits
 
 
 def apply_rules(df: pd.DataFrame) -> list[list[str]]:
-    """Apply all detection rules to every row in a feature table.
-
-    Returns one list of rule IDs per input row, preserving row order.
-    """
+    """Apply rules to every row, preserving input order."""
 
     if not isinstance(df, pd.DataFrame):
         raise TypeError("Input must be a pandas DataFrame.")
 
-    required_columns = [
+    h5_columns = [
+        "w5_distinct_dst_ports",
+        "w5_dns_count",
+        "w5_dns_mean_bytes",
+    ]
+
+    legacy_columns = [
         "win5_distinct_dst_ports",
         "win5_dns_count",
         "win5_dns_avg_bytes",
     ]
 
-    missing = [
-        column
-        for column in required_columns
-        if column not in df.columns
-    ]
-
-    if missing:
+    if all(column in df.columns for column in h5_columns):
+        required_columns = h5_columns
+    elif all(column in df.columns for column in legacy_columns):
+        required_columns = legacy_columns
+    else:
+        missing = [
+            column for column in h5_columns
+            if column not in df.columns
+        ]
         raise ValueError(
-            "Missing rule input columns: " + ", ".join(missing)
+            "Missing H5 or legacy rule input columns: "
+            + ", ".join(missing)
         )
 
     return [
@@ -141,7 +135,7 @@ def apply_rules(df: pd.DataFrame) -> list[list[str]]:
 
 
 def rules_predict(df: pd.DataFrame) -> list[int]:
-    """Return binary rule-only predictions: 1 if any rule fires."""
+    """Return binary rule-only predictions."""
 
     return [
         int(bool(hits))
@@ -161,12 +155,10 @@ def get_rule_summary(df: pd.DataFrame) -> dict:
 
     for row_hits in hits_by_row:
         for rule_id in row_hits:
-            counts[rule_id] += 1
+            if rule_id in counts:
+                counts[rule_id] += 1
 
-    flagged_rows = sum(
-        bool(row_hits)
-        for row_hits in hits_by_row
-    )
+    flagged_rows = sum(bool(row_hits) for row_hits in hits_by_row)
 
     return {
         "total_flows": len(df),
