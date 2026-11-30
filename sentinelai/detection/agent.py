@@ -1,5 +1,5 @@
 
-"""M-5: Detection Agent using the shared SentinelAI feature and Alert contracts."""
+"""M-5: Detection Agent supporting H5 and legacy feature schemas."""
 
 from __future__ import annotations
 
@@ -8,17 +8,35 @@ from pathlib import Path
 import hashlib
 
 import joblib
+import numpy as np
 import pandas as pd
 
-from sentinelai.detection.data import FEATURE_COLUMNS
+from sentinelai.detection.data import (
+    H5_FEATURE_COLUMNS,
+    H5_TARGET_COLUMN,
+    H5_LABEL_COLUMNS,
+)
 from sentinelai.detection.rules import detect_rule_hits
 from sentinelai.contracts.messages import validate_message
 from sentinelai.platform.shared_memory import SharedMemory
 
 
-def _utc_timestamp(value):
-    """Convert a contract timestamp into UTC ISO 8601 format."""
-    timestamp = pd.to_datetime(value, utc=True)
+def _utc_timestamp(value, milliseconds=False):
+    """Convert a timestamp into UTC ISO 8601 format."""
+
+    if milliseconds:
+        timestamp = pd.to_datetime(
+            value,
+            unit="ms",
+            utc=True,
+            errors="coerce",
+        )
+    else:
+        timestamp = pd.to_datetime(
+            value,
+            utc=True,
+            errors="coerce",
+        )
 
     if pd.isna(timestamp):
         raise ValueError(f"Invalid flow timestamp: {value}")
@@ -56,23 +74,50 @@ class DetectionAgent:
             else self.bundle["threshold"]
         )
 
+        self.feature_columns = list(self.bundle["feature_columns"])
+
+        if not self.feature_columns:
+            raise ValueError("Model bundle contains no feature columns.")
+
+        self.is_h5 = (
+            self.feature_columns == H5_FEATURE_COLUMNS
+        )
+
+        if not 0 <= self.threshold <= 1:
+            raise ValueError("Detection threshold must be between 0 and 1.")
+
     def run(self, frame, memory=None):
         """Score runtime flows without labels and publish valid Alerts."""
 
+        if not isinstance(frame, pd.DataFrame):
+            raise TypeError("Detection Agent input must be a DataFrame.")
+
         mem = memory or self.memory
 
-        required = {
-            "flow_id",
-            "network",
-            "start_time",
-            "end_time",
-            "src_ip",
-            "dst_ip",
-            "src_port",
-            "dst_port",
-            "protocol",
-            *FEATURE_COLUMNS,
-        }
+        if self.is_h5:
+            required = {
+                "flow_id",
+                "network",
+                "event_end_ms",
+                "src_ip",
+                "dst_ip",
+                "dst_port",
+                "is_tcp",
+                *H5_FEATURE_COLUMNS,
+            }
+        else:
+            required = {
+                "flow_id",
+                "network",
+                "start_time",
+                "end_time",
+                "src_ip",
+                "dst_ip",
+                "src_port",
+                "dst_port",
+                "protocol",
+                *self.feature_columns,
+            }
 
         missing = sorted(required - set(frame.columns))
 
@@ -81,10 +126,8 @@ class DetectionAgent:
                 f"Detection Agent input missing fields: {missing}"
             )
 
-        feature_columns = self.bundle["feature_columns"]
-
         missing_model_features = sorted(
-            set(feature_columns) - set(frame.columns)
+            set(self.feature_columns) - set(frame.columns)
         )
 
         if missing_model_features:
@@ -93,11 +136,25 @@ class DetectionAgent:
                 f"{missing_model_features}"
             )
 
-        X = frame[feature_columns].astype(float)
+        X = frame[self.feature_columns].apply(
+            pd.to_numeric,
+            errors="coerce",
+        )
 
-        probabilities = self.bundle["model"].predict_proba(X)[
-            :, list(self.bundle["model"].classes_).index(1)
-        ]
+        if not np.isfinite(X.to_numpy(dtype=float)).all():
+            raise ValueError(
+                "Detection Agent model inputs contain missing, "
+                "non-numeric, or non-finite values."
+            )
+
+        probabilities_all = self.bundle["model"].predict_proba(X)
+
+        classes = list(self.bundle["model"].classes_)
+
+        if 1 not in classes:
+            raise ValueError("Model does not contain positive class 1.")
+
+        probabilities = probabilities_all[:, classes.index(1)]
 
         existing = {
             message["message_id"]
@@ -129,6 +186,7 @@ class DetectionAgent:
                 detector = "rules"
 
             raw_id = str(row["flow_id"])
+
             suffix = hashlib.sha1(
                 raw_id.encode()
             ).hexdigest()[:12]
@@ -138,10 +196,23 @@ class DetectionAgent:
             if message_id in existing:
                 continue
 
-            first_seen = _utc_timestamp(row["start_time"])
-            last_seen = _utc_timestamp(row["end_time"])
+            if self.is_h5:
+                event_timestamp = _utc_timestamp(
+                    row["event_end_ms"],
+                    milliseconds=True,
+                )
 
-            protocol = int(row["protocol"])
+                first_seen = event_timestamp
+                last_seen = event_timestamp
+
+                protocol = 6 if int(row["is_tcp"]) == 1 else 17
+                src_port = None
+            else:
+                first_seen = _utc_timestamp(row["start_time"])
+                last_seen = _utc_timestamp(row["end_time"])
+
+                protocol = int(row["protocol"])
+                src_port = int(row["src_port"])
 
             if protocol not in {6, 17}:
                 raise ValueError(
@@ -166,9 +237,10 @@ class DetectionAgent:
                 "detector": detector,
                 "first_seen": first_seen,
                 "last_seen": last_seen,
+                "host_ip": None,
                 "src_ip": str(row["src_ip"]),
                 "dst_ip": str(row["dst_ip"]),
-                "src_port": int(row["src_port"]),
+                "src_port": src_port,
                 "dst_port": int(row["dst_port"]),
                 "protocol": protocol,
                 "rf_score": float(score) if rf_flag else None,
