@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from sentinelai.dashboard import nav, theme
+from sentinelai.dashboard import charts, nav, theme
 from sentinelai.dashboard.views.common import fetch, system
 
 DETECTORS = ["All", "hybrid", "rf", "rules", "ids"]
@@ -30,10 +30,11 @@ def _table(items: list[dict]) -> pd.DataFrame:
 
 def render() -> None:
     sys_info = system()
-    theme.header("Alerts", "Alert messages written by the Detection Agent (or the AIT IDS loader).")
+    theme.header("Alerts", "Alert messages written by the Detection Agent (or the AIT IDS loader).",
+                 eyebrow="Detection")
     theme.demo_banner(sys_info)
 
-    with st.container(border=True):
+    with theme.card("filters"):
         c1, c2, c3, c4 = st.columns([2.2, 1.2, 1.6, 1.6])
         q = c1.text_input("Search", placeholder="alert ID, summary, signature, host…", key="al-q")
         detector = c2.selectbox("Detection method", DETECTORS, key="al-det")
@@ -64,10 +65,12 @@ def render() -> None:
 
     c1, c2 = st.columns([3, 2])
     with c1:
-        with st.container(border=True):
-            theme.html_block(f"<b>{theme.esc(alert['summary'])}</b><br>"
-                             + theme.badge(f"Detector: {alert['detector']}", "#38BDF8")
-                             + theme.badge(f"RF score: {theme.fmt_score(alert['rf_score'])}", "#818CF8"))
+        with theme.card("alert-detail"):
+            theme.html_block(f"<div class='sx-rec-action' style='font-size:1.02rem;margin-bottom:.45rem'>"
+                             f"{theme.esc(alert['summary'])}</div>"
+                             + theme.badge(f"Detector: {alert['detector']}",
+                                           charts.DETECTOR_COLORS.get(alert["detector"], theme.ACCENT["slate"]))
+                             + theme.badge(f"RF score: {theme.fmt_score(alert['rf_score'])}", theme.ACCENT["violet"]))
             theme.kv([
                 ("First / last seen", f"{theme.fmt_ts(alert['first_seen'])} → {theme.fmt_ts(alert['last_seen'])}"),
                 ("Source", f"{theme.fmt_ip(alert['src_ip'])} : {alert['src_port'] if alert['src_port'] is not None else '-'}"),
@@ -80,16 +83,16 @@ def render() -> None:
                 ("Producer", alert["producer"]),
             ])
     with c2:
-        with st.container(border=True):
-            st.markdown("**Rule hits**")
+        with theme.card("alert-evidence"):
+            theme.html_block("<div class='sx-row-label'>Rule hits</div>")
             theme.html_block("".join(theme.chip(r) for r in alert["rule_hits"])
                              or "<span class='sx-muted'>none recorded</span>")
-            st.markdown("**Evidence references**")
+            theme.html_block("<div class='sx-row-label' style='margin-top:.6rem'>Evidence references</div>")
             theme.html_block("".join(theme.ref_chip(e) for e in alert["evidence"]))
-            st.markdown("**Part of incident(s)**")
+            theme.html_block("<div class='sx-row-label' style='margin-top:.6rem'>Part of incident(s)</div>")
             if alert["incident_ids"]:
                 for inc in alert["incident_ids"]:
-                    if st.button(f"Open {inc}", key=f"al-open-{inc}"):
+                    if st.button(f"Open {inc}", key=f"al-open-{inc}", icon=":material/arrow_forward:"):
                         nav.go("incidents", incident_id=inc)
             else:
                 st.caption("Not linked to any incident (latest versions).")
