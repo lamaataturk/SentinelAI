@@ -1,11 +1,10 @@
+"""Data loading and validation for the SentinelAI detection pipeline.
 
-"""Data loading and validation for SentinelAI detection.
-
-Supports both:
-1. The original shared team feature contract.
-2. Habiba's proposed H5 feature contract (version 0.2).
-
-The shared team contract remains unchanged.
+Uses the shared team feature contract as the single source of truth.
+Habiba's H-5 build (scripts/build_features.py) writes one file per network,
+features_<network>.csv.gz. This module reads one or more of those files, or a
+folder of them, checks them against the contract, and then adds the generated
+IP model inputs.
 """
 
 from pathlib import Path
@@ -15,184 +14,83 @@ import pandas as pd
 
 from sentinelai.contracts.features import (
     ALL_COLUMNS,
-    model_input_columns,
+    IP_MODEL_FEATURES,
     add_ip_model_features,
+    model_input_columns,
     validate_feature_frame,
 )
 
 
-# Original shared team contract. Kept for backward compatibility.
+# Shared aliases used by other detection modules.
 FEATURE_COLUMNS = model_input_columns()
+FEATURE_COLUMNS_WITHOUT_IP = [
+    column for column in FEATURE_COLUMNS if column not in IP_MODEL_FEATURES
+]
 REQUIRED_COLUMNS = ALL_COLUMNS
 TARGET_COLUMN = "label"
-
-# H5 contract version 0.2.
-H5_CONTRACT_VERSION = "0.2"
-H5_TARGET_COLUMN = "y"
-
-H5_FEATURE_COLUMNS = [
-    "is_tcp",
-    "tcp_handshake_complete",
-    "dst_port",
-    "dst_port_wellknown",
-    "duration_ms",
-    "c_pkts",
-    "s_pkts",
-    "c_bytes",
-    "s_bytes",
-    "c_bytes_per_pkt",
-    "s_bytes_per_pkt",
-    "c_bytes_share",
-    "c_syn",
-    "c_fin",
-    "c_rst",
-    "s_syn",
-    "s_fin",
-    "s_rst",
-    "c_pkts_data",
-    "s_pkts_data",
-    "c_pkts_retx",
-    "s_pkts_retx",
-    "w5_conn_count",
-    "w5_distinct_dst_ports",
-    "w5_distinct_dst_hosts",
-    "w5_dns_count",
-    "w5_dns_bytes",
-    "w5_dns_mean_bytes",
-]
-
-H5_METADATA_COLUMNS = [
-    "flow_id",
-    "network",
-    "source_file",
-    "event_end_ms",
-    "src_ip",
-    "dst_ip",
-]
-
-H5_LABEL_COLUMNS = [
-    "y",
-    "label_original",
-]
-
-H5_REQUIRED_COLUMNS = (
-    H5_METADATA_COLUMNS
-    + H5_LABEL_COLUMNS
-    + H5_FEATURE_COLUMNS
-)
+FEATURE_FILE_PATTERN = "features_*.csv.gz"
 
 
 def validate_feature_table(df: pd.DataFrame) -> list[str]:
-    """Validate a legacy feature table against the shared contract."""
+    """Validate the original feature table against the shared contract."""
     if not isinstance(df, pd.DataFrame):
         return ["Input must be a pandas DataFrame."]
 
     return validate_feature_frame(df)
 
 
-def validate_h5_feature_table(df: pd.DataFrame) -> list[str]:
-    """Validate the H5 feature table without using metadata as features."""
+def feature_files(paths) -> list[Path]:
+    """Expand feature files and folders into a list of files.
 
-    if not isinstance(df, pd.DataFrame):
-        return ["Input must be a pandas DataFrame."]
+    A folder contributes every features_<network>.csv.gz file inside it,
+    which is how Habiba's build script names its output.
+    """
+    if isinstance(paths, (str, Path)):
+        paths = [paths]
 
-    errors = []
+    files = []
 
-    if df.empty:
-        errors.append("H5 feature table is empty.")
-        return errors
+    for path in map(Path, paths):
+        if path.is_dir():
+            found = sorted(path.glob(FEATURE_FILE_PATTERN))
 
-    missing = [
-        column for column in H5_REQUIRED_COLUMNS
-        if column not in df.columns
-    ]
+            if not found:
+                raise FileNotFoundError(
+                    f"No {FEATURE_FILE_PATTERN} files in {path}"
+                )
 
-    if missing:
-        errors.append(
-            "Missing H5 columns: " + ", ".join(missing)
-        )
-        return errors
+            files.extend(found)
+        elif path.exists():
+            files.append(path)
+        else:
+            raise FileNotFoundError(f"Feature file not found: {path}")
 
-    if df["flow_id"].isna().any():
-        errors.append("flow_id contains missing values.")
-
-    if df["network"].isna().any():
-        errors.append("network contains missing values.")
-
-    if df["flow_id"].duplicated().any():
-        errors.append("flow_id contains duplicate values.")
-
-    labels = pd.to_numeric(df[H5_TARGET_COLUMN], errors="coerce")
-
-    if labels.isna().any():
-        errors.append("H5 target y contains missing or non-numeric values.")
-    elif not set(labels.unique()).issubset({0, 1}):
-        errors.append("H5 target y must contain only 0 and 1.")
-
-    for column in H5_FEATURE_COLUMNS:
-        values = pd.to_numeric(df[column], errors="coerce")
-
-        if values.isna().any():
-            errors.append(
-                f"H5 feature '{column}' contains missing or non-numeric values."
-            )
-            continue
-
-        if not np.isfinite(values.to_numpy(dtype=float)).all():
-            errors.append(
-                f"H5 feature '{column}' contains non-finite values."
-            )
-
-    return errors
+    return files
 
 
-def _read_feature_file(path: Path) -> pd.DataFrame:
-    """Read a supported CSV or Parquet file."""
+def _read_table(path: Path) -> pd.DataFrame:
+    name = path.name.lower()
 
-    suffix = path.suffix.lower()
-
-    if suffix == ".csv":
+    if name.endswith((".csv", ".csv.gz")):
         return pd.read_csv(path)
 
-    if suffix in {".parquet", ".pq"}:
+    if name.endswith((".parquet", ".pq")):
         return pd.read_parquet(path)
 
     raise ValueError(
-        f"Unsupported file format: {suffix}. Use CSV or Parquet."
+        f"Unsupported file format: {path.name}. "
+        "Use .csv, .csv.gz or .parquet."
     )
 
 
-def load_feature_table(path: str | Path) -> pd.DataFrame:
-    """Load and validate either an H5 or legacy feature table."""
+def load_feature_tables(paths) -> pd.DataFrame:
+    """Load, combine, validate, and prepare one or more feature files."""
 
-    path = Path(path)
+    frames = [_read_table(path) for path in feature_files(paths)]
+    df = pd.concat(frames, ignore_index=True)
 
-    if not path.exists():
-        raise FileNotFoundError(f"Feature file not found: {path}")
-
-    df = _read_feature_file(path)
-
-    # Identify H5 using its distinctive target and feature columns.
-    is_h5 = (
-        H5_TARGET_COLUMN in df.columns
-        and all(
-            column in df.columns
-            for column in H5_FEATURE_COLUMNS
-        )
-    )
-
-    if is_h5:
-        errors = validate_h5_feature_table(df)
-
-        if errors:
-            raise ValueError(
-                "H5 feature validation failed:\n- "
-                + "\n- ".join(errors)
-            )
-
-        return df.copy()
-
-    # Original shared-contract loading remains unchanged.
+    # Step 1: Validate the original source data. This also catches a flow ID
+    # that appears in more than one file.
     errors = validate_feature_table(df)
 
     if errors:
@@ -201,14 +99,13 @@ def load_feature_table(path: str | Path) -> pd.DataFrame:
             + "\n- ".join(errors)
         )
 
-    prepared = add_ip_model_features(df.copy())
+    # Step 2: Generate IP model features.
+    # These four columns are not expected in the original files.
+    prepared = add_ip_model_features(df)
 
+    # Step 3: Check model inputs are numeric and finite.
     for column in FEATURE_COLUMNS:
-        prepared[column] = pd.to_numeric(
-            prepared[column],
-            errors="coerce",
-        )
-
+        prepared[column] = pd.to_numeric(prepared[column], errors="coerce")
         values = prepared[column].to_numpy(dtype=float)
 
         if not np.isfinite(values).all():
@@ -220,23 +117,21 @@ def load_feature_table(path: str | Path) -> pd.DataFrame:
     return prepared
 
 
-def load_feature_csv(path: str | Path) -> pd.DataFrame:
+def load_feature_table(path) -> pd.DataFrame:
+    """Load one feature file, or one folder of feature files."""
+    return load_feature_tables([path])
+
+
+def load_feature_csv(path) -> pd.DataFrame:
     """Backward-compatible CSV loader."""
-    return load_feature_table(path)
+    return load_feature_tables([path])
 
 
-def get_model_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Return only model input columns for the detected schema."""
+def get_model_features(df: pd.DataFrame, columns=None) -> pd.DataFrame:
+    """Return the model input columns (the contract's list by default)."""
 
-    if all(column in df.columns for column in H5_FEATURE_COLUMNS):
-        columns = H5_FEATURE_COLUMNS
-    else:
-        columns = FEATURE_COLUMNS
-
-    missing = [
-        column for column in columns
-        if column not in df.columns
-    ]
+    columns = list(columns or FEATURE_COLUMNS)
+    missing = [column for column in columns if column not in df.columns]
 
     if missing:
         raise ValueError(
@@ -247,14 +142,9 @@ def get_model_features(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def get_labels(df: pd.DataFrame) -> pd.Series:
-    """Return the target column for the detected schema."""
+    """Return the agreed binary target column."""
 
-    if H5_TARGET_COLUMN in df.columns:
-        return df[H5_TARGET_COLUMN].astype(int).copy()
+    if TARGET_COLUMN not in df.columns:
+        raise ValueError(f"Missing target column: {TARGET_COLUMN}")
 
-    if TARGET_COLUMN in df.columns:
-        return df[TARGET_COLUMN].astype(int).copy()
-
-    raise ValueError(
-        "Dataset must contain either 'y' or 'label'."
-    )
+    return df[TARGET_COLUMN].astype(int).copy()
