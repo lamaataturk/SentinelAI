@@ -14,7 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from sentinelai.detection.data import load_feature_table
+from sentinelai.detection.data import (
+    FEATURE_COLUMNS,
+    FEATURE_COLUMNS_WITHOUT_IP,
+    feature_files,
+    load_feature_tables,
+)
 from sentinelai.detection.training import (
     split_by_network,
     tune_random_forest,
@@ -35,7 +40,23 @@ def main():
     parser.add_argument(
         "--data",
         required=True,
-        help="H5 or legacy feature file (.csv or .parquet)"
+        nargs="+",
+        help=(
+            "Team-contract feature files or folders, e.g. data/processed "
+            "with Habiba's features_<network>.csv.gz files"
+        ),
+    )
+    for name in ("train", "validation", "test"):
+        parser.add_argument(
+            f"--{name}-networks",
+            default=None,
+            help=f"Comma-separated {name} networks from the agreed H-6 split",
+        )
+    parser.add_argument(
+        "--db",
+        default=None,
+        help="Shared-memory SQLite file for the alerts "
+        "(default: <output>/sentinelai_shared_memory.db)",
     )
     parser.add_argument(
         "--output",
@@ -53,8 +74,27 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # M1: Load and validate the shared feature contract.
-    df = load_feature_table(args.data)
-    split = split_by_network(df)
+    df = load_feature_tables(args.data)
+
+    chosen = {
+        name: getattr(args, f"{name}_networks")
+        for name in ("train", "validation", "test")
+    }
+
+    if any(chosen.values()) and not all(chosen.values()):
+        parser.error(
+            "give all three of --train-networks, --validation-networks "
+            "and --test-networks, or none"
+        )
+
+    networks = (
+        {name: [n.strip() for n in value.split(",") if n.strip()]
+         for name, value in chosen.items()}
+        if all(chosen.values())
+        else None
+    )
+
+    split = split_by_network(df, networks=networks)
 
     print(
         f"Split: {split.mode}; "
@@ -133,17 +173,39 @@ def main():
         rf_pred,
     ).astype(int)
 
-    target_column = "y" if "y" in split.test.columns else "label"
-
     hybrid_metrics = evaluate_predictions(
-    split.test[target_column],
-    hybrid_pred,
-)
-    comparison = pd.DataFrame([
+        split.test["label"],
+        hybrid_pred,
+    )
+
+    rows = [
         {"approach": "Rules-only", **rules_metrics},
         {"approach": "RF-only", **rf_metrics},
         {"approach": "Hybrid (RF OR rules)", **hybrid_metrics},
-    ])
+    ]
+
+    # The spec asks for RF-only without IP inputs whenever the model uses them.
+    # It is tuned on validation and tested once, exactly like the main model.
+    rf_without_ip_metrics = None
+
+    if FEATURE_COLUMNS != FEATURE_COLUMNS_WITHOUT_IP:
+        no_ip_params, _ = tune_random_forest(
+            split, columns=FEATURE_COLUMNS_WITHOUT_IP
+        )
+        no_ip_model, _ = fit_final_model(
+            split, no_ip_params, columns=FEATURE_COLUMNS_WITHOUT_IP
+        )
+        rf_without_ip_metrics, _, _ = evaluate_test_once(
+            no_ip_model,
+            split,
+            no_ip_params["threshold"],
+            columns=FEATURE_COLUMNS_WITHOUT_IP,
+        )
+        rows.append(
+            {"approach": "RF-only without IP inputs", **rf_without_ip_metrics}
+        )
+
+    comparison = pd.DataFrame(rows)
 
     comparison.to_csv(
         output_dir / "m6_three_way_comparison.csv",
@@ -153,7 +215,7 @@ def main():
     # M5: Runtime agent receives test rows without ground-truth labels.
     # Use a separate demo database, not the team's production database.
     memory = SharedMemory(
-        str(output_dir / "sentinelai_shared_memory.db")
+        str(args.db or output_dir / "sentinelai_shared_memory.db")
     )
 
     agent = DetectionAgent(
@@ -163,9 +225,9 @@ def main():
     )
 
     runtime = split.test.drop(
-    columns=["label", "label_raw", "y", "label_original"],
-    errors="ignore",
-).copy()
+        columns=["label", "label_raw"],
+        errors="ignore",
+    ).copy()
 
     alerts = agent.run(runtime)
 
@@ -179,7 +241,8 @@ def main():
 
     # Save the complete run summary.
     summary = {
-        "input_file": str(Path(args.data).resolve()),
+        "input_files": [str(path) for path in feature_files(args.data)],
+        "model_inputs": list(FEATURE_COLUMNS),
         "split_mode": split.mode,
         "split_networks": {
             key: sorted(
@@ -201,9 +264,10 @@ def main():
             "rules_only": rules_metrics,
             "rf_only": rf_metrics,
             "hybrid_or": hybrid_metrics,
+            "rf_only_without_ip": rf_without_ip_metrics,
         },
         "alerts_written": len(alerts),
-        "model_file": str(model_path.resolve()),
+        "model_file": str(model_path),
         "important_warning": (
             "DEVELOPMENT ONLY: a row split within one network "
             "is not a final unseen-network evaluation."

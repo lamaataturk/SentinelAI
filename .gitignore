@@ -14,3 +14,7 @@ out/
 reports/
 data/platform/
 .streamlit/secrets.toml
+
+# M-1 to M-6 detection: run outputs and trained models, never committed
+outputs/
+artifacts/
