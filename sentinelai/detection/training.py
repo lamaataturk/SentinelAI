@@ -13,10 +13,9 @@ import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
 
+from sentinelai.contracts.features import IP_MODEL_FEATURES
 from sentinelai.detection.data import (
     FEATURE_COLUMNS,
-    H5_FEATURE_COLUMNS,
-    H5_TARGET_COLUMN,
     get_model_features,
     get_labels,
 )
@@ -28,8 +27,10 @@ from sentinelai.detection.rules import apply_rules
 
 
 SEED = 42
-N_ESTIMATORS = 50
 TARGET_COLUMN = "label"
+# Trees in every forest: tuning, repeated runs and the final model use the same
+# number, so the threshold is chosen on the kind of forest that is deployed.
+N_ESTIMATORS = 50
 
 
 @dataclass
@@ -40,31 +41,48 @@ class DataSplit:
     mode: str
 
 
-def _target_column(df: pd.DataFrame) -> str:
-    """Identify the target column for the active feature schema."""
-
-    if all(column in df.columns for column in H5_FEATURE_COLUMNS):
-        if H5_TARGET_COLUMN in df.columns:
-            return H5_TARGET_COLUMN
+def _get_target(df: pd.DataFrame) -> pd.Series:
+    """Use the agreed label column from the feature contract."""
 
     if TARGET_COLUMN in df.columns:
-        return TARGET_COLUMN
+        return df[TARGET_COLUMN].astype(int)
 
-    if H5_TARGET_COLUMN in df.columns:
-        return H5_TARGET_COLUMN
-
-    raise ValueError("Dataset must contain a 'label' or 'y' target column.")
+    raise ValueError("Dataset must contain a 'label' target column.")
 
 
-def _get_target(df: pd.DataFrame) -> pd.Series:
-    """Return the binary target for H5 or legacy data."""
+def _with_network_split(df: pd.DataFrame, networks: dict) -> pd.DataFrame:
+    """Add a split column from an agreed network assignment, such as H-6."""
 
-    column = _target_column(df)
-    return pd.to_numeric(df[column], errors="raise").astype(int)
+    assigned = {}
+
+    for name in ("train", "validation", "test"):
+        for network in networks.get(name, ()):
+            if network in assigned:
+                raise ValueError(
+                    f"Network {network!r} is assigned to both "
+                    f"{assigned[network]} and {name}."
+                )
+            assigned[network] = name
+
+    present = set(df["network"].astype(str))
+    unassigned = sorted(present - set(assigned))
+
+    if unassigned:
+        raise ValueError(f"Networks without a split assignment: {unassigned}")
+
+    absent = sorted(set(assigned) - present)
+
+    if absent:
+        raise ValueError(f"Assigned networks not found in the data: {absent}")
+
+    out = df.copy()
+    out["split"] = out["network"].astype(str).map(assigned)
+
+    return out
 
 
 def _validate_split_input(df: pd.DataFrame) -> pd.Series:
-    """Validate the fields needed for splitting."""
+    """Validate the fields needed for splitting without enforcing model schema."""
 
     if not isinstance(df, pd.DataFrame):
         raise TypeError("Input must be a pandas DataFrame.")
@@ -105,6 +123,7 @@ def split_by_network(
     df: pd.DataFrame,
     seed: int = SEED,
     allow_development_row_split: bool = True,
+    networks: dict | None = None,
 ) -> DataSplit:
     """Create train, validation and test partitions.
 
@@ -120,10 +139,16 @@ def split_by_network(
         are disjoint between all three partitions.
     """
 
+    if networks is not None:
+        if "network" not in df.columns:
+            raise ValueError("Dataset must contain a 'network' column.")
+        df = _with_network_split(df, networks)
+
     target = _validate_split_input(df)
 
     if "split" in df.columns:
         split_values = df["split"].astype(str).str.lower()
+
         required_splits = {"train", "validation", "test"}
 
         if set(split_values.unique()) != required_splits:
@@ -198,6 +223,8 @@ def split_by_network(
             mode = "automatic_network_holdout"
 
         elif len(unique_networks) == 1 and allow_development_row_split:
+            # Development-only fallback. This does not measure
+            # generalization to unseen networks.
             try:
                 train_df, remaining_df = train_test_split(
                     df,
@@ -246,10 +273,10 @@ def split_by_network(
     )
 
 
-def _xy(df: pd.DataFrame):
-    """Prepare model inputs and target using the active feature schema."""
+def _xy(df: pd.DataFrame, columns=None):
+    """Prepare model inputs and target using the shared feature contract."""
 
-    X = get_model_features(df)
+    X = get_model_features(df, columns)
     y = get_labels(df)
 
     return X.astype(float), y.astype(int)
@@ -262,14 +289,18 @@ def _positive_class_probabilities(model, X):
         raise ValueError("Trained model does not contain positive class 1.")
 
     positive_index = list(model.classes_).index(1)
+
     return model.predict_proba(X)[:, positive_index]
 
 
-def tune_random_forest(split: DataSplit, seed: int = SEED):
-    """Tune hyperparameters using training and validation only."""
+def tune_random_forest(split: DataSplit, seed: int = SEED, columns=None):
+    """Tune hyperparameters using training and validation only.
 
-    X_train, y_train = _xy(split.train)
-    X_validation, y_validation = _xy(split.validation)
+    The test partition is not accessed during tuning.
+    """
+
+    X_train, y_train = _xy(split.train, columns)
+    X_validation, y_validation = _xy(split.validation, columns)
 
     rows = []
     best = None
@@ -304,6 +335,7 @@ def tune_random_forest(split: DataSplit, seed: int = SEED):
                 })
 
             top = metrics[0]
+
             key = (
                 top["f1"],
                 top["precision"],
@@ -335,6 +367,7 @@ def fit_final_model(
     split: DataSplit,
     params: dict,
     seed: int = SEED,
+    columns=None,
 ):
     """Fit the final model using train plus validation data."""
 
@@ -343,10 +376,11 @@ def fit_final_model(
         ignore_index=True,
     )
 
-    X, y = _xy(train_validation)
+    columns = list(columns or FEATURE_COLUMNS)
+    X, y = _xy(train_validation, columns)
 
     model = RandomForestClassifier(
-        n_estimators=250,
+        n_estimators=N_ESTIMATORS,
         class_weight="balanced",
         max_depth=params["max_depth"],
         min_samples_leaf=int(params["min_samples_leaf"]),
@@ -356,17 +390,19 @@ def fit_final_model(
 
     model.fit(X, y)
 
-    return model, list(X.columns)
+    return model, columns
 
 
 def evaluate_test_once(
     model,
     split: DataSplit,
     threshold: float,
+    columns=None,
 ):
     """Evaluate the final model on the untouched test partition once."""
 
-    X_test, y_test = _xy(split.test)
+    X_test, y_test = _xy(split.test, columns)
+
     probabilities = _positive_class_probabilities(model, X_test)
 
     predictions = (
@@ -382,17 +418,18 @@ def repeated_validation_runs(
     split: DataSplit,
     params: dict,
     seeds=(42, 43, 44),
+    columns=None,
 ):
     """Check validation stability across multiple random seeds."""
 
-    X_train, y_train = _xy(split.train)
-    X_validation, y_validation = _xy(split.validation)
+    X_train, y_train = _xy(split.train, columns)
+    X_validation, y_validation = _xy(split.validation, columns)
 
     rows = []
 
     for seed in seeds:
         model = RandomForestClassifier(
-            n_estimators=250,
+            n_estimators=N_ESTIMATORS,
             class_weight="balanced",
             max_depth=params["max_depth"],
             min_samples_leaf=int(params["min_samples_leaf"]),
@@ -422,36 +459,20 @@ def save_model_bundle(
     model,
     params: dict,
     path: str | Path,
+    columns=None,
 ):
-    """Save the trained model and active feature contract metadata."""
+    """Save the trained model and its feature contract metadata."""
 
-    is_h5 = all(
-        column in getattr(model, "feature_names_in_", [])
-        for column in H5_FEATURE_COLUMNS
-    )
-
-    if is_h5:
-        feature_columns = list(H5_FEATURE_COLUMNS)
-        model_version = "sentinelai-h5-0.2-rf-1.0"
-        feature_source = "Habiba H5 feature contract v0.2"
-        target_column = H5_TARGET_COLUMN
-        use_ip_as_model_input = False
-    else:
-        feature_columns = list(FEATURE_COLUMNS)
-        model_version = "sentinelai-team-contract-rf-1.0"
-        feature_source = "sentinelai.contracts.features"
-        target_column = TARGET_COLUMN
-        use_ip_as_model_input = True
-
+    columns = list(columns or FEATURE_COLUMNS)
     bundle = {
         "model": model,
         "threshold": float(params["threshold"]),
-        "feature_columns": feature_columns,
+        "feature_columns": columns,
         "seed": SEED,
-        "model_version": model_version,
-        "feature_source": feature_source,
-        "target_column": target_column,
-        "use_ip_as_model_input": use_ip_as_model_input,
+        "model_version": "sentinelai-team-contract-rf-1.0",
+        "feature_source": "sentinelai.contracts.features",
+        "target_column": TARGET_COLUMN,
+        "use_ip_as_model_input": any(c in IP_MODEL_FEATURES for c in columns),
     }
 
     output_path = Path(path)
@@ -473,6 +494,7 @@ def evaluate_rules_baseline(split: DataSplit):
     )
 
     target = _get_target(split.test)
+
     metrics = evaluate_predictions(target, predictions)
 
     return metrics, hits, predictions
