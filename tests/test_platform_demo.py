@@ -1,4 +1,5 @@
 """L-6: demo initialisation (scripts/init_demo.py) and demo/live separation."""
+import gzip
 import json
 from pathlib import Path
 
@@ -131,6 +132,19 @@ def test_flow_ids_loader(tmp_path):
     bad.write_text("a,b\n1,2\n", encoding="utf-8")
     with pytest.raises(ValueError):
         load_flow_ids(bad)
+
+
+def test_flow_ids_from_compressed_files_and_folders(tmp_path):
+    for network in ("fox", "wilson"):
+        with gzip.open(tmp_path / f"features_{network}.csv.gz", "wt", encoding="utf-8", newline="") as file:
+            file.write("flow_id,network\n" + "".join(
+                f"f-{network}-tcp_complete-{i:07d},{network}\n" for i in range(3)))
+    (tmp_path / "notes.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    assert load_flow_ids(tmp_path / "features_fox.csv.gz") == {
+        f"f-fox-tcp_complete-{i:07d}" for i in range(3)}
+    both = load_flow_ids(tmp_path)
+    assert len(both) == 6 and "f-wilson-tcp_complete-0000002" in both
+    assert load_flow_ids(tmp_path / "empty-folder-does-not-exist") is None
 
 
 def test_empty_live_database_gives_empty_but_valid_responses(tmp_path):
