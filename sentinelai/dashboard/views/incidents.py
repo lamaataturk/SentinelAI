@@ -5,7 +5,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from sentinelai.dashboard import nav, theme
+from sentinelai.dashboard import charts, nav, theme
 from sentinelai.dashboard.views.common import fetch, incident_picker, system
 
 
@@ -16,14 +16,23 @@ def _timeline_chart(events: list[dict]) -> alt.Chart:
     } for e in events])
     df["time"] = pd.to_datetime(df["time"])
     df["end"] = pd.to_datetime(df["end"])
-    return alt.Chart(df).mark_circle(size=150, opacity=1).encode(
-        x=alt.X("time:T", title="Time (UTC), alert first seen"),
-        y=alt.Y("alert:N", sort=list(df["alert"]), title=None, axis=alt.Axis(labelOverlap=False)),
-        color=alt.Color("detector:N", scale=alt.Scale(range=theme.CHART_COLORS),
-                        legend=alt.Legend(title="Detector", orient="bottom")),
-        tooltip=[alt.Tooltip("alert:N"), alt.Tooltip("time:T", format="%H:%M:%S", title="first seen"),
-                 alt.Tooltip("end:T", format="%H:%M:%S", title="last seen"), "detector", "rf_score", "summary"],
-    ).properties(height=34 * len(df) + 110, width="container")  # includes axis + legend
+    detectors = list(dict.fromkeys(df["detector"]))
+    scale = alt.Scale(domain=detectors, range=[charts.DETECTOR_COLORS.get(d, charts.SERIES[4]) for d in detectors])
+    color = alt.Color("detector:N", scale=scale,
+                      legend=alt.Legend(title="Detector", orient="top", direction="horizontal", offset=8))
+    tooltip = [alt.Tooltip("alert:N"), alt.Tooltip("time:T", format="%H:%M:%S", title="first seen"),
+               alt.Tooltip("end:T", format="%H:%M:%S", title="last seen"), "detector", "rf_score", "summary"]
+    base = alt.Chart(df).encode(
+        x=alt.X("time:T", scale=alt.Scale(padding=16),
+                axis=alt.Axis(title="Time (UTC), alert first seen → last seen", grid=True, domain=False, ticks=False,
+                              tickCount=8, format="%H:%M")),
+        y=alt.Y("alert:N", sort=list(df["alert"]), title=None, axis=alt.Axis(labelOverlap=False, labelColor=charts.INK,
+                                                                           labelFont=charts.FONT)),
+        tooltip=tooltip,
+    )
+    span = base.mark_rule(strokeWidth=3, strokeCap="round").encode(x2="end:T", color=color)
+    dots = base.mark_circle(size=130, opacity=1, stroke=charts.SURFACE, strokeWidth=2).encode(color=color)
+    return (span + dots).properties(height=30 * len(df) + 90, width="container")  # includes axis + legend
 
 
 def _timeline_list(events: list[dict]) -> str:
@@ -31,13 +40,14 @@ def _timeline_list(events: list[dict]) -> str:
     for e in events:
         links = "".join(
             theme.badge(f"linked to {l['linked_to']} via {l['shared_entity']} · {l['gap_seconds']}s · {l['strength']}",
-                        "#38BDF8" if l["strength"] == "strong" else "#FBBF24")
+                        theme.SUPPORT_COLORS["strong" if l["strength"] == "strong" else "weak"])
             for l in e["links"]
         )
         where = " → ".join(theme.esc(theme.fmt_ip(v)) for v in (e["src_ip"], e["dst_ip"]) if v) or \
             f"host {theme.esc(theme.fmt_ip(e['host_ip']))}"
         items.append(
-            f'<div class="sx-tl-item"><div class="sx-tl-dot"></div>'
+            f'<div class="sx-tl-item"><div class="sx-tl-dot" '
+            f'style="--c:{charts.DETECTOR_COLORS.get(e["detector"], charts.SERIES[4])}"></div>'
             f'<div class="sx-tl-time">{theme.esc(theme.fmt_ts(e["time"]))} · {theme.esc(e["alert_id"])} · '
             f'{theme.esc(e["detector"])} · RF {theme.esc(theme.fmt_score(e["rf_score"]))}</div>'
             f'<div class="sx-tl-text">{theme.esc(e["summary"])} <span class="sx-muted">({where})</span></div>'
@@ -49,7 +59,8 @@ def _timeline_list(events: list[dict]) -> str:
 def render() -> None:
     sys_info = system()
     theme.header("Incident Investigation",
-                 "Incidents built by the Investigation Agent and judged by the Response Agent.")
+                 "Incidents built by the Investigation Agent and judged by the Response Agent.",
+                 eyebrow="Investigation")
     theme.demo_banner(sys_info)
 
     incidents = fetch("/api/incidents")["items"]
@@ -72,34 +83,36 @@ def render() -> None:
         theme.banner(f"You are viewing version {version}. The latest version is {inc['latest_version']}; "
                      "severity and recommendations below belong to the latest version.", "info")
 
-    with st.container(border=True):
+    with theme.card("incident-head"):
         theme.html_block(
-            f"<span style='font-size:1.3rem;font-weight:700'>{theme.esc(inc['incident_id'])}</span> "
-            f"<span class='sx-muted'>version {inc['version']} · {theme.esc(inc['status'])} · "
-            f"network {theme.esc(inc['network'])}</span><br>"
+            f"<div class='sx-row-title'><span class='sx-row-id' style='font-size:1.35rem'>"
+            f"{theme.esc(inc['incident_id'])}</span><span class='sx-row-ver'>v{inc['version']}</span>"
+            f"<span class='sx-muted'>{theme.esc(inc['status'])} · network {theme.esc(inc['network'])}</span></div>"
             + theme.severity_badge(current["severity"] if current else None)
-            + theme.badge(f"Confidence: {inc['confidence']}", "#94A3B8")
-            + theme.badge("Possible incident, not confirmed", "#FBBF24")
+            + theme.badge(f"Confidence: {inc['confidence']}", theme.ACCENT["slate"])
+            + theme.badge("Possible incident, not confirmed", theme.WARNING)
         )
         st.write("")
         cols = st.columns(4)
         with cols[0]:
-            theme.metric("Alerts", len(inc["alert_ids"]), f"{len(inc['missing_alerts'])} missing", "#818CF8")
+            theme.metric("Alerts", len(inc["alert_ids"]), f"{len(inc['missing_alerts'])} missing",
+                         theme.ACCENT["violet"], "alert")
         with cols[1]:
             theme.metric("Start (UTC)", theme.fmt_ts(inc["start_time"])[11:19] or "-",
-                         theme.fmt_ts(inc["start_time"])[:10], "#38BDF8")
+                         theme.fmt_ts(inc["start_time"])[:10], theme.ACCENT["sky"], "clock")
         with cols[2]:
             theme.metric("End (UTC)", theme.fmt_ts(inc["end_time"])[11:19] or "-",
-                         theme.fmt_ts(inc["end_time"])[:10], "#38BDF8")
+                         theme.fmt_ts(inc["end_time"])[:10], theme.ACCENT["sky"], "clock")
         with cols[3]:
             weak = sum(1 for l in inc["link_reasons"] if l["strength"] == "weak")
-            theme.metric("Alert links", len(inc["link_reasons"]), f"{weak} weak", "#FBBF24")
+            theme.metric("Alert links", len(inc["link_reasons"]), f"{weak} weak", theme.ACCENT["amber"], "link")
         st.write("")
         ents = inc["entities"]
-        theme.html_block("<span class='sx-muted'>IPs </span>" + "".join(theme.chip(i) for i in ents.get("ips", []))
-                         + "<span class='sx-muted'> Hosts </span>" + "".join(theme.chip(h) for h in ents.get("hosts", []))
-                         + ("<span class='sx-muted'> Users </span>" + "".join(theme.chip(u) for u in ents["users"])
-                            if ents.get("users") else ""))
+        theme.html_block("<span class='sx-row-label'>IPs&nbsp;</span>" + "".join(theme.chip(i) for i in ents.get("ips", []))
+                         + "<span class='sx-row-label'>&nbsp; Hosts&nbsp;</span>"
+                         + "".join(theme.chip(h) for h in ents.get("hosts", []))
+                         + ("<span class='sx-row-label'>&nbsp; Users&nbsp;</span>"
+                            + "".join(theme.chip(u) for u in ents["users"]) if ents.get("users") else ""))
 
     st.write("")
     step = st.radio("Investigation step", ["1 · Timeline", "2 · Related alerts", "3 · Assessment",
@@ -109,7 +122,8 @@ def render() -> None:
     if step.startswith("1"):
         theme.section("Chronological timeline")
         if timeline["events"]:
-            st.altair_chart(_timeline_chart(timeline["events"]))
+            with theme.card("timeline-chart"):
+                charts.show(_timeline_chart(timeline["events"]))
             theme.html_block(_timeline_list(timeline["events"]))
         else:
             theme.empty("None of this incident's alerts are stored.")
@@ -137,26 +151,28 @@ def render() -> None:
         else:
             c1, c2 = st.columns([3, 2])
             with c1:
-                with st.container(border=True):
+                with theme.card("assessment"):
                     theme.html_block(theme.severity_badge(current["severity"])
-                                     + theme.badge(f"Policy rule: {current['policy_rule_id']}", "#38BDF8")
-                                     + theme.badge(f"Judged version: v{current['incident_version']}", "#94A3B8"))
-                    st.markdown("**Why this severity**")
+                                     + theme.badge(f"Policy rule: {current['policy_rule_id']}", theme.ACCENT["sky"])
+                                     + theme.badge(f"Judged version: v{current['incident_version']}",
+                                                   theme.ACCENT["slate"]))
+                    theme.html_block("<div class='sx-row-label' style='margin-top:.6rem'>Why this severity</div>")
                     for reason in current["severity_reasons"]:
-                        theme.html_block(f"<div class='sx-tl-text'>• {theme.esc(reason)}</div>")
-                    st.markdown("**Assessment evidence**")
+                        theme.html_block(f"<div class='sx-rec'>{theme.esc(reason)}</div>")
+                    theme.html_block("<div class='sx-row-label' style='margin-top:.6rem'>Assessment evidence</div>")
                     theme.html_block("".join(theme.chip(r) for r in current["evidence_refs"]))
             with c2:
-                with st.container(border=True):
+                with theme.card("recommendations"):
                     rs = current["review_summary"]
-                    st.markdown("**Defensive recommendations (advice only)**")
-                    theme.html_block(theme.badge(f"{rs['pending']} pending", "#FBBF24")
-                                     + theme.badge(f"{rs['approved']} approved", "#22C55E")
-                                     + theme.badge(f"{rs['rejected']} rejected", "#EF4444"))
+                    theme.html_block("<div class='sx-row-label'>Defensive recommendations (advice only)</div>")
+                    theme.html_block(theme.badge(f"{rs['pending']} pending", theme.DECISION_COLORS["pending"])
+                                     + theme.badge(f"{rs['approved']} approved", theme.DECISION_COLORS["approved"])
+                                     + theme.badge(f"{rs['rejected']} rejected", theme.DECISION_COLORS["rejected"]))
                     for rec in current["recommendations"]:
                         theme.html_block(f"<div class='sx-rec'><div class='sx-rec-action'>{theme.esc(rec['action'])}"
                                          f"</div><div>{theme.decision_badge(rec['review_decision'])}</div></div>")
-                    if current["recommendations"] and st.button("Review these recommendations"):
+                    if current["recommendations"] and st.button("Review these recommendations", type="primary",
+                                                                 icon=":material/fact_check:"):
                         nav.go("reviews", review_assessment=current["message_id"])
         outdated = [a for a in inc["assessments"] if not a["is_current"]]
         if outdated:
