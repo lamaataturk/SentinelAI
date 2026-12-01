@@ -209,7 +209,7 @@ Unavailable values are shown as "not available" / "not recorded", never as 0. Se
 | `SENTINELAI_MODE` | `demo` | `demo` or `live` |
 | `SENTINELAI_DB` | demo: `data/platform/demo/sentinelai_demo.db`, live: `data/platform/live/sentinelai.db` | Shared-memory file |
 | `SENTINELAI_REPORTS_DIR` | `data/platform/<mode>/reports` | Report folder |
-| `SENTINELAI_FLOWS_CSV` | demo: `fixtures/features_sample.csv`, live: none | Feature CSV for `flow:` reference checks (`none` = do not check) |
+| `SENTINELAI_FLOWS_CSV` | demo: `fixtures/features_sample.csv`, live: none | Feature file for `flow:` reference checks: a `.csv` or `.csv.gz` file, or a folder such as `data/processed` (every `features_<network>` file in it is read). `none` = do not check |
 | `SENTINELAI_API_URL` | `http://127.0.0.1:8000` | Where the dashboard finds the API |
 | `SENTINELAI_API_HOST` / `SENTINELAI_API_PORT` | `127.0.0.1` / `8000` | API binding |
 | `SENTINELAI_ALLOWED_HOSTS` | `127.0.0.1,localhost` plus the API host | Host names the API answers to. Other `Host` headers get `400`, which stops a web page from reaching the API through DNS rebinding. `*` turns the check off |
@@ -227,7 +227,7 @@ python scripts/run_platform.py --mode live
 
 1. Write real agent output to the live database (`SENTINELAI_DB`, default `data/platform/live/sentinelai.db`) with `SharedMemory.write()` or through the `Orchestrator`.
 2. Optionally mark the source: `from sentinelai.platform.metadata import set_meta; set_meta(db, "data_source", "agents")` (live mode assumes `agents` when unset).
-3. Point `SENTINELAI_FLOWS_CSV` at the real feature file so `flow:` references are checked.
+3. Point `SENTINELAI_FLOWS_CSV` at Habiba's feature files so `flow:` references are checked: one `features_<network>.csv.gz` file, or the `data/processed` folder for several networks.
 4. Start with `python scripts/run_platform.py --mode live`. No API or dashboard code changes are needed.
 
 `tests/test_platform_integration.py` already runs the real Response Agent and Reporting Agent through the orchestrator on fixture incidents and serves the result through the API in live mode.
@@ -261,7 +261,7 @@ Still needed for full integration (outside L-6):
 | `test_traceability.py` | 7 | L-5 |
 | `test_platform_api.py` | 60 | L-6 API: health, stats, filters, incidents, versions, errors, reports, path safety, validation, Host check, ATT&CK links |
 | `test_platform_reviews.py` | 20 | L-6 reviews: approve, reject, persistence, history, duplicates, invalid input, outdated versions |
-| `test_platform_demo.py` | 13 | L-6 demo initialisation, no duplicates, demo/live separation, configuration |
+| `test_platform_demo.py` | 14 | L-6 demo initialisation, no duplicates, demo/live separation, configuration, flow files |
 | `test_platform_integration.py` | 11 | Orchestrator + real Response/Reporting agents → API; every dashboard page via Streamlit AppTest against a running API |
 | others | rest | Data pipeline, detection, investigation, frameworks and Response Agent (teammates) |
 

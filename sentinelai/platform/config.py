@@ -6,8 +6,10 @@ fixture demo to real agent output never needs a code change:
     SENTINELAI_MODE         demo (default) or live
     SENTINELAI_DB           SQLite shared-memory file
     SENTINELAI_REPORTS_DIR  folder the Reporting Agent writes to
-    SENTINELAI_FLOWS_CSV    feature CSV whose flow_id column is used to check
-                            "flow:" evidence references ("none" = do not check)
+    SENTINELAI_FLOWS_CSV    feature file (.csv or .csv.gz), or a folder of
+                            features_<network> files, whose flow_id column is
+                            used to check "flow:" evidence references
+                            ("none" = do not check)
     SENTINELAI_API_URL      address the dashboard uses to reach the API
     SENTINELAI_API_HOST     address the API listens on (default 127.0.0.1)
     SENTINELAI_API_PORT     port the API listens on (default 8000)
@@ -21,6 +23,7 @@ mixed into (or overwrite) a database written by the real agents.
 from __future__ import annotations
 
 import csv
+import gzip
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -103,15 +106,31 @@ class Settings:
         return cls.for_mode(mode, **overrides)
 
 
+FLOW_FILE_SUFFIXES = (".csv", ".csv.gz")
+
+
+def _flow_files(path: Path) -> list[Path]:
+    """The feature file itself, or every features_<network> file in a folder."""
+    if path.is_dir():
+        return sorted(p for p in path.iterdir()
+                      if p.name.startswith("features_") and p.name.endswith(FLOW_FILE_SUFFIXES))
+    return [path] if path.is_file() else []
+
+
 def load_flow_ids(flows_csv: Path | None) -> set[str] | None:
-    """flow_id values from a feature CSV, or None when no flow file is configured."""
+    """flow_id values from a feature file (.csv or Habiba's .csv.gz) or from every
+    features_<network> file in a folder; None when nothing is configured or found."""
     if flows_csv is None:
         return None
-    path = Path(flows_csv)
-    if not path.is_file():
+    files = _flow_files(Path(flows_csv))
+    if not files:
         return None
-    with path.open(encoding="utf-8", newline="") as file:
-        reader = csv.DictReader(file)
-        if "flow_id" not in (reader.fieldnames or []):
-            raise ValueError(f"{path.name} has no flow_id column")
-        return {row["flow_id"] for row in reader if row.get("flow_id")}
+    flow_ids: set[str] = set()
+    for path in files:
+        opener = gzip.open if path.name.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8", newline="") as file:
+            reader = csv.DictReader(file)
+            if "flow_id" not in (reader.fieldnames or []):
+                raise ValueError(f"{path.name} has no flow_id column")
+            flow_ids.update(row["flow_id"] for row in reader if row.get("flow_id"))
+    return flow_ids
