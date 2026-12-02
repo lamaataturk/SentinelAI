@@ -46,7 +46,13 @@ WINDOW_FEATURES = [
 
 # IP addresses as model inputs: encoded as numbers so the Random Forest can
 # read them. Set to False to keep IPs in the table but out of the model.
-USE_IP_AS_MODEL_INPUT = True
+# Off since 2 Dec 2026, from the M-6 run on the H-6 split (docs/specs/2_detection_agent.md):
+# on the 5 unseen test networks RF F1 is 0.862 with IP inputs and 0.854 without,
+# but with them the validation F1 is inflated (about 0.98 vs 0.64) because every
+# AIT network has its own addresses, and dst_ip_int becomes the 2nd most important
+# feature. IPs stay in the table, alerts and incidents as context (windows per
+# src_ip, alert linking, mapper source roles, asset keys), not as predictive input.
+USE_IP_AS_MODEL_INPUT = False
 IP_MODEL_FEATURES = ["src_ip_int", "dst_ip_int", "src_is_private", "dst_is_private"]
 
 # --- Labels: evaluation/training only, NEVER read at runtime by any agent ---

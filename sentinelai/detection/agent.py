@@ -10,7 +10,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from sentinelai.detection.rules import RULE_COLUMNS, detect_rule_hits
+from sentinelai.detection.rules import RULE_COLUMNS, apply_rules, rule_thresholds
 from sentinelai.contracts.messages import validate_message
 from sentinelai.platform.shared_memory import SharedMemory
 
@@ -54,6 +54,10 @@ def load_model_bundle(model_path) -> dict:
         )
 
     _check_threshold(bundle["threshold"])
+
+    # Tuned rule thresholds are optional (older bundles have none); unknown
+    # rule IDs are refused.
+    rule_thresholds(bundle.get("rule_thresholds"))
 
     return bundle
 
@@ -152,20 +156,25 @@ class DetectionAgent:
 
         written = []
 
-        for (_, row), score in zip(frame.iterrows(), probabilities):
+        # Rules use the thresholds stored with the model (tuned on validation
+        # data) when the bundle has them, otherwise the defaults in rules.py.
+        all_hits = apply_rules(frame, self.bundle.get("rule_thresholds"))
+        rf_flags = probabilities >= self.threshold
+        rule_flags = np.array([bool(h) for h in all_hits], dtype=bool)
+        flagged_rows = (
+            np.logical_or(rf_flags, rule_flags)
+            if self.decision_policy == "or"
+            else np.logical_and(rf_flags, rule_flags)
+        )
 
-            hits = detect_rule_hits(row)
+        for position in np.flatnonzero(flagged_rows):
 
-            rf_flag = float(score) >= self.threshold
+            row = frame.iloc[position]
+            score = probabilities[position]
+            hits = all_hits[position]
+
+            rf_flag = bool(rf_flags[position])
             rule_flag = bool(hits)
-
-            if self.decision_policy == "or":
-                flagged = rf_flag or rule_flag
-            else:
-                flagged = rf_flag and rule_flag
-
-            if not flagged:
-                continue
 
             if rf_flag and rule_flag:
                 detector = "hybrid"
@@ -242,8 +251,15 @@ class DetectionAgent:
                     + "; ".join(errors)
                 )
 
-            mem.write(payload)
             existing.add(message_id)
             written.append(payload)
+
+        # One transaction for the whole batch when the store supports it
+        # (SharedMemory.write_many); every alert was validated above.
+        if hasattr(mem, "write_many"):
+            mem.write_many(written)
+        else:
+            for payload in written:
+                mem.write(payload)
 
         return written
