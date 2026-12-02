@@ -58,5 +58,8 @@ The first full build stopped on santos: `tcp_complete.csv` has 10 Tstat records 
 | wheeler | 536,206 | 423,636 | 112,570 | 0 |
 | wilson | 629,553 | 568,013 | 61,540 | 0 |
 
+## Reproducibility
+Feature files are written with a fixed gzip timestamp (`mtime=0`), so the same archives give byte-identical files; each `features_<network>.summary.json` records `sha256` (file) and `content_sha256` (decompressed table). Checked on 2 Dec 2026: a second santos build was byte-identical, and its content equals the first build made before this change.
+
 ## Limits
 Simulated network. Password cracking and privilege escalation may not show in flows. IPs differ per network (see the IP decision in the feature contract).

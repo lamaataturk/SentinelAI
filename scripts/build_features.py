@@ -20,6 +20,7 @@ windows stay the same when all later flows are removed (no future).
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import sys
@@ -98,7 +99,9 @@ def build_one(net: str, data_dir: Path, out_dir: Path, label_map: dict, n_cuts: 
 
     out_dir.mkdir(parents=True, exist_ok=True)
     fpath = out_dir / f"features_{net}.csv.gz"
-    table.to_csv(fpath, index=False)
+    # mtime=0: gzip otherwise stores the write time, so the same table gave a different
+    # file (and checksum) on every run. Now the same input gives the same bytes.
+    table.to_csv(fpath, index=False, compression={"method": "gzip", "mtime": 0})
     unmapped[["flow_id", "source_file", "label_raw"]].to_csv(out_dir / f"unmapped_{net}.csv", index=False)
     bad_time[["flow_id", "source_file", "start_ms", "end_ms", "label_raw"]].to_csv(
         out_dir / f"invalid_time_{net}.csv", index=False)
@@ -106,6 +109,7 @@ def build_one(net: str, data_dir: Path, out_dir: Path, label_map: dict, n_cuts: 
                                             unmapped.set_index("flow_id")["label"]]).loc[flows["flow_id"]].to_numpy())
     summary = {
         "network": net, "file": fpath.name, "sha256": hashlib.sha256(fpath.read_bytes()).hexdigest(),
+        "content_sha256": hashlib.sha256(gzip.decompress(fpath.read_bytes())).hexdigest(),
         "rows": len(table), "normal": int((table.label == 0).sum()), "suspicious": int((table.label == 1).sum()),
         "unmapped_left_out": len(unmapped),
         "invalid_time_left_out": len(bad_time),

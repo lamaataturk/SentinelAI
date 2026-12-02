@@ -27,6 +27,19 @@ def _utc_timestamp(value):
     )
 
 
+def _utc_timestamps(values) -> list[str]:
+    """Vectorised _utc_timestamp(): same format, one conversion for all rows."""
+    timestamps = pd.to_datetime(pd.Series(list(values), dtype=object), utc=True, format="mixed")
+
+    if timestamps.isna().any():
+        bad = list(values)[int(np.flatnonzero(timestamps.isna().to_numpy())[0])]
+        raise ValueError(f"Invalid flow timestamp: {bad}")
+
+    return (
+        timestamps.dt.strftime("%Y-%m-%dT%H:%M:%S.%f").str[:-3] + "Z"
+    ).tolist()
+
+
 def load_model_bundle(model_path) -> dict:
     """Load a model saved by save_model_bundle() and check what it holds.
 
@@ -167,9 +180,20 @@ class DetectionAgent:
             else np.logical_and(rf_flags, rule_flags)
         )
 
-        for position in np.flatnonzero(flagged_rows):
+        positions = np.flatnonzero(flagged_rows)
+        # Rows and timestamps of the flagged flows, converted once (not per row).
+        rows = frame.iloc[positions].to_dict("records")
+        first_seen_all = _utc_timestamps(frame["start_time"].iloc[positions])
+        last_seen_all = _utc_timestamps(frame["end_time"].iloc[positions])
+        created_at = (
+            datetime.now(timezone.utc)
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
+        )
 
-            row = frame.iloc[position]
+        for k, position in enumerate(positions):
+
+            row = rows[k]
             score = probabilities[position]
             hits = all_hits[position]
 
@@ -195,8 +219,8 @@ class DetectionAgent:
             if message_id in existing:
                 continue
 
-            first_seen = _utc_timestamp(row["start_time"])
-            last_seen = _utc_timestamp(row["end_time"])
+            first_seen = first_seen_all[k]
+            last_seen = last_seen_all[k]
 
             protocol = int(row["protocol"])
 
@@ -209,11 +233,7 @@ class DetectionAgent:
                 "message_id": message_id,
                 "message_type": "Alert",
                 "schema_version": "1.0",
-                "created_at": (
-                    datetime.now(timezone.utc)
-                    .isoformat(timespec="seconds")
-                    .replace("+00:00", "Z")
-                ),
+                "created_at": created_at,
                 "producer": "detection_agent",
                 "evidence_refs": (
                     [f"flow:{raw_id}"]
