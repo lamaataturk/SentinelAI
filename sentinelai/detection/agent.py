@@ -10,7 +10,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from sentinelai.detection.rules import RULE_COLUMNS, detect_rule_hits
+from sentinelai.detection.rules import RULE_COLUMNS, apply_rules, rule_thresholds
 from sentinelai.contracts.messages import validate_message
 from sentinelai.platform.shared_memory import SharedMemory
 
@@ -25,6 +25,19 @@ def _utc_timestamp(value):
     return timestamp.isoformat(timespec="milliseconds").replace(
         "+00:00", "Z"
     )
+
+
+def _utc_timestamps(values) -> list[str]:
+    """Vectorised _utc_timestamp(): same format, one conversion for all rows."""
+    timestamps = pd.to_datetime(pd.Series(list(values), dtype=object), utc=True, format="mixed")
+
+    if timestamps.isna().any():
+        bad = list(values)[int(np.flatnonzero(timestamps.isna().to_numpy())[0])]
+        raise ValueError(f"Invalid flow timestamp: {bad}")
+
+    return (
+        timestamps.dt.strftime("%Y-%m-%dT%H:%M:%S.%f").str[:-3] + "Z"
+    ).tolist()
 
 
 def load_model_bundle(model_path) -> dict:
@@ -54,6 +67,10 @@ def load_model_bundle(model_path) -> dict:
         )
 
     _check_threshold(bundle["threshold"])
+
+    # Tuned rule thresholds are optional (older bundles have none); unknown
+    # rule IDs are refused.
+    rule_thresholds(bundle.get("rule_thresholds"))
 
     return bundle
 
@@ -152,20 +169,36 @@ class DetectionAgent:
 
         written = []
 
-        for (_, row), score in zip(frame.iterrows(), probabilities):
+        # Rules use the thresholds stored with the model (tuned on validation
+        # data) when the bundle has them, otherwise the defaults in rules.py.
+        all_hits = apply_rules(frame, self.bundle.get("rule_thresholds"))
+        rf_flags = probabilities >= self.threshold
+        rule_flags = np.array([bool(h) for h in all_hits], dtype=bool)
+        flagged_rows = (
+            np.logical_or(rf_flags, rule_flags)
+            if self.decision_policy == "or"
+            else np.logical_and(rf_flags, rule_flags)
+        )
 
-            hits = detect_rule_hits(row)
+        positions = np.flatnonzero(flagged_rows)
+        # Rows and timestamps of the flagged flows, converted once (not per row).
+        rows = frame.iloc[positions].to_dict("records")
+        first_seen_all = _utc_timestamps(frame["start_time"].iloc[positions])
+        last_seen_all = _utc_timestamps(frame["end_time"].iloc[positions])
+        created_at = (
+            datetime.now(timezone.utc)
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
+        )
 
-            rf_flag = float(score) >= self.threshold
+        for k, position in enumerate(positions):
+
+            row = rows[k]
+            score = probabilities[position]
+            hits = all_hits[position]
+
+            rf_flag = bool(rf_flags[position])
             rule_flag = bool(hits)
-
-            if self.decision_policy == "or":
-                flagged = rf_flag or rule_flag
-            else:
-                flagged = rf_flag and rule_flag
-
-            if not flagged:
-                continue
 
             if rf_flag and rule_flag:
                 detector = "hybrid"
@@ -186,8 +219,8 @@ class DetectionAgent:
             if message_id in existing:
                 continue
 
-            first_seen = _utc_timestamp(row["start_time"])
-            last_seen = _utc_timestamp(row["end_time"])
+            first_seen = first_seen_all[k]
+            last_seen = last_seen_all[k]
 
             protocol = int(row["protocol"])
 
@@ -200,11 +233,7 @@ class DetectionAgent:
                 "message_id": message_id,
                 "message_type": "Alert",
                 "schema_version": "1.0",
-                "created_at": (
-                    datetime.now(timezone.utc)
-                    .isoformat(timespec="seconds")
-                    .replace("+00:00", "Z")
-                ),
+                "created_at": created_at,
                 "producer": "detection_agent",
                 "evidence_refs": (
                     [f"flow:{raw_id}"]
@@ -242,8 +271,15 @@ class DetectionAgent:
                     + "; ".join(errors)
                 )
 
-            mem.write(payload)
             existing.add(message_id)
             written.append(payload)
+
+        # One transaction for the whole batch when the store supports it
+        # (SharedMemory.write_many); every alert was validated above.
+        if hasattr(mem, "write_many"):
+            mem.write_many(written)
+        else:
+            for payload in written:
+                mem.write(payload)
 
         return written

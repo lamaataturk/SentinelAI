@@ -460,8 +460,13 @@ def save_model_bundle(
     params: dict,
     path: str | Path,
     columns=None,
+    rule_thresholds=None,
 ):
-    """Save the trained model and its feature contract metadata."""
+    """Save the trained model and its feature contract metadata.
+
+    rule_thresholds: the rule thresholds chosen on validation data (rule ID ->
+    threshold). The Detection Agent applies them instead of the defaults.
+    """
 
     columns = list(columns or FEATURE_COLUMNS)
     bundle = {
@@ -475,6 +480,9 @@ def save_model_bundle(
         "use_ip_as_model_input": any(c in IP_MODEL_FEATURES for c in columns),
     }
 
+    if rule_thresholds is not None:
+        bundle["rule_thresholds"] = {k: float(v) for k, v in rule_thresholds.items()}
+
     output_path = Path(path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -483,10 +491,13 @@ def save_model_bundle(
     return bundle
 
 
-def evaluate_rules_baseline(split: DataSplit):
-    """Evaluate the rules-only baseline on the test partition."""
+def evaluate_rules_baseline(split: DataSplit, thresholds=None):
+    """Evaluate the rules-only baseline on the test partition.
 
-    hits = apply_rules(split.test)
+    thresholds: rule ID -> threshold (default: the values in rules.py).
+    """
+
+    hits = apply_rules(split.test, thresholds)
 
     predictions = np.array(
         [bool(hit) for hit in hits],

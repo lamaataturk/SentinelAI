@@ -28,13 +28,13 @@ The alerts go to `outputs\sentinelai_shared_memory.db`. Use `--db` to write them
 All outputs go to `outputs/`, which is not committed:
 - M-1: `m1_m6_summary.json` with the input files, split, model inputs and metrics.
 - M-2: `m2_rule_hits.csv` maps each flow ID to the rules it triggered.
-- M-3: `m3_validation_tuning.csv`, `m3_selected_parameters.json`.
-- M-4: `m4_repeated_validation_runs.csv`, `m4_feature_importance.csv`, `malak_random_forest.joblib`.
+- M-3: `m3_validation_tuning.csv`, `m3_selected_parameters.json`, `m3_rule_threshold_tuning.csv`, `m3_rule_thresholds.json` (rule thresholds tuned on validation only).
+- M-4: `m4_repeated_validation_runs.csv`, `m4_feature_importance.csv`, `malak_random_forest.joblib` (deployed model, with the tuned rule thresholds), plus the same files with `_with_ip` for the comparison model.
 - M-5: `m5_alerts.json` and the shared-memory database.
-- M-6: `m6_three_way_comparison.csv` compares rules-only, RF-only, hybrid and RF-only without IP inputs on the same test rows.
+- M-6: `m6_three_way_comparison.csv` compares rules-only (provisional and tuned thresholds), RF-only with and without IP inputs, and hybrid OR / AND, on the same test rows, with confusion counts and timings; `m6_per_network.csv` per test network. Results: `docs/specs/2_detection_agent.md`.
 
 ## Model file
 `outputs/malak_random_forest.joblib` is a pickle, and loading a pickle can run code. Only load model files you trained yourself. `load_model_bundle()` checks that the file holds a fitted model, a threshold between 0 and 1 and the input columns.
 
 ## Rule thresholds
-M-2 uses transparent initial thresholds in `sentinelai/detection/rules.py`. They are starting values, not tuned claims. `win5_dns_avg_bytes` counts query and response bytes, so tune the DNS size threshold on the validation networks before reporting. The Random Forest threshold and hyperparameters are chosen on validation data only, and the test set is evaluated once.
+The pipeline tunes the three rule thresholds on the validation network (`tune_rule_thresholds()`) before anything touches the test set, and stores them in the model bundle. The development values stay in `PROVISIONAL_RULE_THRESHOLDS` and are reported as their own comparison row. The Random Forest threshold and hyperparameters are chosen on validation data only, and the test set is evaluated once.

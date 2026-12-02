@@ -153,7 +153,19 @@ EXPECTED = {
             'benign-1': 'alone',
             'techniques_all_weak': ['T1048', 'T1059', 'T1190', 'T1548.003', 'T1595'],
             'stages': ['reconnaissance', 'actions_on_objectives'],
-            'not_mapped': {'T1505.003': 'no AIT signature specifically shows a web shell'}}},
+            'not_mapped': {'T1505.003': 'no AIT signature specifically shows a web shell'}},
+        # expected_severity above is the TRUE severity of the attack (ground truth).
+        # The Response Agent rates the evidence it is given (O-4 policy), so the
+        # assessed severity depends on what has been reviewed (team decision, 2 Dec).
+        'expected_assessment': {
+            'attack_ids_evidence_only': {'severity': 'Medium', 'policy_rule_id': 'SEV-MULTISTAGE-WEAK',
+                                         'why': 'IDS signatures alone give only weak techniques; '
+                                                'High needs strongly supported Actions on Objectives'},
+            'attack_after_review': {'severity': 'High', 'policy_rule_id': 'SEV-MULTISTAGE-OBJECTIVE',
+                                    'why': 'an analyst confirms the exploit and the DNS exfiltration '
+                                           '(reviewed_evidence_scenario_1): 3 linked stages with strong '
+                                           'Actions on Objectives'},
+            'benign-1': {'severity': 'Low', 'policy_rule_id': 'SEV-SINGLE-UNMAPPED'}}},
     'scenario2': {
         'story': ('No attacker. Hourly monitoring scan, nightly backup at 02:00, admin installs updates and uses sudo, '
                   'antivirus full refresh 3 minutes later.'),
@@ -163,8 +175,39 @@ EXPECTED = {
                          'benign-av-refresh': {'expected_severity': 'Low'}},
         'pass_condition_whole_system': 'no incident rated High or Critical',
         'expected_agent_v2': {'non_routine_incidents': 4, 'update_incident_techniques': ['T1548.003'],
-                              'stages': [], 'long_gap_joins': 0}},
+                              'stages': [], 'long_gap_joins': 0},
+        'expected_assessment': {'every_incident': {'severity': 'Low'}}},
 }
+
+
+def reviewed_evidence_scenario_1(alerts: pd.DataFrame) -> list:
+    """What an analyst finds when reviewing scenario 1 (part of the demo script, not agent input).
+
+    Two findings, each backed by its own reviewed log, attached to the first alert of its kind:
+    * the Apache log shows the WordPress upload request and the uploaded PHP file
+      (exploitation confirmed: T1190 strong + independent Exploitation stage evidence);
+    * a DNS capture decodes the query names into file content
+      (exfiltration confirmed: T1048 strong + independent Actions on Objectives evidence).
+    The agent only receives these after review; IDS signatures alone never produce them.
+    """
+    from sentinelai.frameworks.mapper import EvidenceObservation
+
+    network = alerts['network'].iloc[0]
+
+    def first(signature):
+        hits = alerts.loc[alerts['signature'] == signature].sort_values('ts', kind='stable')
+        if hits.empty:
+            raise ValueError(f'no {signature!r} alert in {network}')
+        return hits['alert_id'].iloc[0]
+
+    exploit = first(SIG['web_attack'][2])
+    dns = first(SIG['dns_entropy'][2])
+    return [
+        EvidenceObservation('public_app_exploit_verified', exploit, f'raw_log:{network}/review-apache-upload-request'),
+        EvidenceObservation('exploitation_stage', exploit, f'raw_log:{network}/review-uploaded-php-file'),
+        EvidenceObservation('alternative_exfiltration_verified', dns, f'raw_log:{network}/review-dns-capture'),
+        EvidenceObservation('data_theft_objective', dns, f'raw_log:{network}/review-decoded-dns-payload'),
+    ]
 
 
 def write_scenarios(folder) -> dict:

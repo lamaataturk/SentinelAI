@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 import joblib
+import numpy as np
 import pandas as pd
 import pytest
 from sklearn.ensemble import RandomForestClassifier
@@ -17,7 +18,8 @@ from sentinelai.detection.data import (
     load_feature_tables,
 )
 from sentinelai.detection.evaluation import evaluate_predictions
-from sentinelai.detection.rules import RULE_DEFINITIONS, detect_rule_hits
+from sentinelai.detection.rules import (RULE_DEFINITIONS, RULE_THRESHOLD_GRID, apply_rules, detect_rule_hits,
+                                        rules_predict, tune_rule_thresholds)
 from sentinelai.detection.training import save_model_bundle, split_by_network
 from sentinelai.platform.shared_memory import SharedMemory
 
@@ -145,3 +147,41 @@ def test_model_without_ip_inputs_is_recorded_as_such(folder):
     assert bundle["feature_columns"] == FEATURE_COLUMNS_WITHOUT_IP
     assert bundle["use_ip_as_model_input"] is False
     assert not set(IP_MODEL_FEATURES) & set(bundle["feature_columns"])
+
+
+def test_vectorised_rules_match_the_row_rule(folder):
+    df = load_feature_tables([FEATURES])
+    for thresholds in (None, {"R-MANY-PORTS-5MIN": 3, "R-DNS-VOLUME-HIGH": 2, "R-DNS-LARGE-QUERY": 75}):
+        expected = [detect_rule_hits(row, thresholds) for _, row in df.iterrows()]
+        assert apply_rules(df, thresholds) == expected
+    with pytest.raises(ValueError, match="Unknown rule ID"):
+        apply_rules(df, {"R-NOT-A-RULE": 1})
+
+
+def test_rule_tuning_reads_only_the_data_it_is_given():
+    df = load_feature_tables([FEATURES])
+    best, table = tune_rule_thresholds(df)
+    assert set(best) == set(RULE_DEFINITIONS)
+    assert len(table) == np.prod([len(v) for v in RULE_THRESHOLD_GRID.values()])
+    top = table.iloc[0]
+    assert top["f1"] == table["f1"].max()
+    # The chosen thresholds reproduce the reported validation score.
+    predicted = rules_predict(df, best)
+    assert evaluate_predictions(df["label"], predicted)["f1"] == pytest.approx(top["f1"])
+    with pytest.raises(ValueError, match="label"):
+        tune_rule_thresholds(df.drop(columns=["label"]))
+
+
+def test_agent_uses_the_rule_thresholds_stored_with_the_model(folder):
+    df = load_feature_tables([FEATURES])
+    model = RandomForestClassifier(n_estimators=10, random_state=0).fit(df[FEATURE_COLUMNS], df["label"])
+    runtime = df.drop(columns=["label", "label_raw"])
+    never = {rule_id: 1e9 for rule_id in RULE_DEFINITIONS}
+    path = folder / "tuned.joblib"
+    save_model_bundle(model, {"threshold": 1.0}, path, rule_thresholds=never)
+    assert load_model_bundle(path)["rule_thresholds"] == never
+    alerts = DetectionAgent(path, SharedMemory(folder / "m.db")).run(runtime)
+    assert all(a["rule_hits"] == [] for a in alerts)          # no rule can fire
+    joblib.dump({**joblib.load(path), "rule_thresholds": {"R-UNKNOWN": 1}}, path)
+    with pytest.raises(ValueError, match="Unknown rule ID"):
+        load_model_bundle(path)

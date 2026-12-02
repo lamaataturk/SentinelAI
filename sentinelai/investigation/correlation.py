@@ -8,6 +8,11 @@ Reads only the alerts table, never the answers. Every link keeps its reason.
 2. Routine filter: an alert type seen in at least routine_min_bins 10-minute
    slots of the first baseline_hours ("normal day") is routine, unless the group
    is a spike of more than spike_factor x its busiest normal slot.
+   Exception (2 Dec, ALL-3): a Detection Agent alert type whose rule hits are O-1
+   evidence for an ATT&CK technique is never routine on the baseline alone. The
+   first hours of a capture are not known to be clean (AIT's DNS exfiltration
+   starts in them on all 8 networks), so such groups stay in incidents, marked
+   baseline_persistent. RF-only detector alerts and IDS alerts are unchanged.
 3. Link only on shared evidence: a group joins an incident only if it shares a
    machine or IP with it and starts within max_gap_s of when that machine/IP was
    last seen. strong if the gap <= strong_gap_s, else weak.
@@ -28,7 +33,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import pandas as pd
 
-from .knowledge import signature_stage
+from .knowledge import DETECTION_SIGNATURE_PREFIX, signature_stage
 
 SLOT_S = 600  # 10-minute slots for the routine baseline
 
@@ -43,6 +48,9 @@ class CorrelationConfig:
     max_gap_s: int = 2700           # tuned 30 -> 45 min (23 Nov)
     strong_gap_s: int = 300
     max_long_gap_s: int = 24 * 3600  # Rule 5 limit (design choice, not tuned)
+    # Rule 2 exception for technique evidence from the Detection Agent (see above).
+    # False restores the version-2 behaviour (every alert type can be routine).
+    keep_detector_technique_evidence: bool = True
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -92,15 +100,28 @@ def routine_baseline(alerts: pd.DataFrame, baseline_hours=24) -> pd.DataFrame:
                     .reset_index())
 
 
-def mark_routine(groups: pd.DataFrame, baseline: pd.DataFrame, routine_min_bins=6, spike_factor=3):
+def technique_evidence_detector_type(signature) -> bool:
+    """True for a Detection Agent alert type whose rule hits O-1 maps to a technique stage."""
+    return (isinstance(signature, str) and signature.startswith(DETECTION_SIGNATURE_PREFIX)
+            and signature_stage(signature) is not None)
+
+
+def mark_routine(groups: pd.DataFrame, baseline: pd.DataFrame, routine_min_bins=6, spike_factor=3,
+                 keep_detector_technique_evidence=True):
     g = groups.merge(baseline, on=["host", "short"], how="left")
     g[["baseline_slots", "baseline_peak"]] = g[["baseline_slots", "baseline_peak"]].fillna(0)
     regular = g["baseline_slots"] >= routine_min_bins
     spike = g["count"] > spike_factor * g["baseline_peak"]
-    g["routine"] = regular & ~spike
+    if keep_detector_technique_evidence:
+        evidence = g["signature"].map(technique_evidence_detector_type).fillna(False).astype(bool)
+    else:
+        evidence = pd.Series(False, index=g.index)
+    g["routine"] = regular & ~spike & ~evidence
+    g["baseline_persistent"] = regular & ~spike & evidence
     g["why"] = np.select(
-        [regular & ~spike, regular & spike, ~regular],
+        [regular & ~spike & ~evidence, regular & ~spike & evidence, regular & spike, ~regular],
         ["routine: seen regularly on a normal day, at normal volume",
+         "kept: technique evidence already present during the baseline window (not proof of normal)",
          "unusual: a normal alert type, but a spike over its normal volume",
          "unusual: not seen regularly on a normal day"],
         default="")
@@ -225,7 +246,8 @@ def summarise_incidents(groups: pd.DataFrame, links: pd.DataFrame) -> pd.DataFra
     inc = groups.groupby("incident_id").agg(
         routine=("routine", "all"), groups=("group_id", "size"), alerts=("count", "sum"),
         hosts=("host", lambda s: sorted(set(s))), first_ts=("first_ts", "min"),
-        last_ts=("last_ts", "max"), types=("short", lambda s: sorted(set(s)))).reset_index()
+        last_ts=("last_ts", "max"), types=("short", lambda s: sorted(set(s))),
+        baseline_persistent=("baseline_persistent", "sum")).reset_index()
     inc["weak_links"] = inc["incident_id"].map(weak).fillna(0).astype(int)
     inc["confidence"] = np.select([inc["routine"] | (inc["groups"] == 1), inc["weak_links"] > 0],
                                   ["low", "medium"], default="high")
@@ -236,9 +258,17 @@ def investigate(alerts: pd.DataFrame, cfg: CorrelationConfig = CorrelationConfig
     """The Investigation Agent (Rules 1-5). Reads only the alerts table.
 
     Returns (alerts with incident_id, groups, links, incidents).
+    An empty alerts table gives four empty tables.
     """
+    if alerts.empty:
+        return (alerts.assign(incident_id=pd.Series(dtype=object)), pd.DataFrame(columns=["group_id", "incident_id"]),
+                pd.DataFrame(columns=["incident_id", "alert_id", "linked_to", "shared_entity", "gap_seconds",
+                                      "strength", "order", "long_gap"]),
+                pd.DataFrame(columns=["incident_id", "routine", "groups", "alerts", "hosts", "first_ts", "last_ts",
+                                      "types", "baseline_persistent", "weak_links", "confidence"]))
     g, g_of_a = merge_bursts(alerts, cfg.burst_gap_s, cfg.max_group_span_s)
-    g = mark_routine(g, routine_baseline(alerts, cfg.baseline_hours), cfg.routine_min_bins, cfg.spike_factor)
+    g = mark_routine(g, routine_baseline(alerts, cfg.baseline_hours), cfg.routine_min_bins, cfg.spike_factor,
+                     cfg.keep_detector_technique_evidence)
     g, links = link_groups(g, cfg.max_gap_s, cfg.strong_gap_s)
     g, links = join_long_gaps(g, links, cfg.max_gap_s, cfg.max_long_gap_s)
     inc = summarise_incidents(g, links)

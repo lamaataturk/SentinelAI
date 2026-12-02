@@ -117,3 +117,16 @@ def test_latest_incident(memory, messages):
         assert memory.latest_incident(incident_id) == expected
 
     assert memory.latest_incident("nonexistent") is None
+
+
+def test_write_many_is_all_or_nothing(memory, messages):
+    memory.write_many(messages[:3])
+    assert [m["message_id"] for m in memory.read()] == [m["message_id"] for m in messages[:3]]
+
+    invalid = copy.deepcopy(messages[4])
+    invalid["producer"] = "unknown_agent"
+    with pytest.raises(ValueError):
+        memory.write_many([messages[3], invalid])
+    with pytest.raises(sqlite3.IntegrityError):
+        memory.write_many([messages[3], messages[0]])      # duplicate ID in the batch
+    assert len(memory.read()) == 3                          # nothing from the failed batches

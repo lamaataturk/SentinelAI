@@ -168,6 +168,22 @@ def test_real_headers_end_to_end(tmp_path, label_map):
     assert s.start_time == "2022-01-15T00:15:01.000Z" and s.bytes == 100 and s.packets == 7
 
 
+def test_flows_ending_before_they_start_are_refused_or_marked(tmp_path):
+    # Real case: santos/tcp_complete.csv has 10 Tstat rows with durat 0 and "first"
+    # days after "last". They fail loudly by default; the build script asks for them
+    # to be marked so it can leave them out and list them.
+    good = T.tcp_row("10.0.0.1", "10.0.0.2", 80, T.T0, 5, "mail")
+    bad = T.tcp_row("10.0.0.1", "10.0.0.2", 443, T.T0 + 86_400_000, 0, "proxy")
+    bad["last"] = T.T0
+    z = T.make_zip(tmp_path / "bad_time.zip", [good, bad], [], [])
+    with pytest.raises(ValueError, match="end before they start"):
+        F.read_network_zip(z, "bt")
+    flows = F.read_network_zip(z, "bt", keep_bad_times=True)
+    assert flows["bad_time"].tolist() == [False, True]
+    # flow IDs keep the CSV row number, so the good rows' IDs do not shift
+    assert flows.loc[flows["bad_time"], "flow_id"].tolist() == ["f-bt-tcp_complete-0000001"]
+
+
 def test_non_numeric_values_fail_loudly(tmp_path):
     bad = T.tcp_row("10.0.0.1", "10.0.0.2", 80, T.T0, 5, "mail")
     bad["c_bytes_all"] = "-"

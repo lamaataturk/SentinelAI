@@ -96,15 +96,21 @@ class MapperTests(unittest.TestCase):
 
     def test_dns_rule_pair_requires_dns_transport_and_destination(self):
         alert, = self.select(7)
-        for changes in (
-            {"rule_hits": ["R-DNS-VOLUME-HIGH"]},
-            {"dst_port": 443},
-            {"protocol": 1},
-        ):
-            with self.subTest(changes=changes):
-                self.assertEqual(
-                    map_alerts([{**alert, **changes}])["candidate_techniques"], []
-                )
+        # DNS transport and a DNS destination are required in both modes.
+        for mode in ("any", "all"):
+            for changes in ({"dst_port": 443}, {"protocol": 1}):
+                with self.subTest(mode=mode, changes=changes):
+                    self.assertEqual(
+                        map_alerts([{**alert, **changes}], dns_rule_match=mode)["candidate_techniques"], []
+                    )
+        # The original "all" rule needs the pair of DNS rules ...
+        self.assertEqual(
+            map_alerts([{**alert, "rule_hits": ["R-DNS-VOLUME-HIGH"]}], dns_rule_match="all")["candidate_techniques"],
+            [],
+        )
+        # ... the default (2 Dec 2026) accepts one of them, as weak evidence only.
+        single = map_alerts([{**alert, "rule_hits": ["R-DNS-VOLUME-HIGH"]}])["candidate_techniques"]
+        self.assertEqual([(t["technique_id"], t["support"]) for t in single], [("T1048", "weak")])
 
     def test_stage_cannot_reuse_a_dns_alert_log(self):
         alert, = copy.deepcopy(self.select(7))
@@ -265,3 +271,87 @@ class MapperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- T1048 from detector DNS rules: agreed "all" vs the "any" proposal (2 Dec)
+def _dns_alert(rule_hits, dst_port=53):
+    return {
+        "message_id": "alert-dns00000000001", "message_type": "Alert", "schema_version": "1.0",
+        "created_at": "2022-01-15T00:00:02Z", "producer": "detection_agent",
+        "evidence_refs": ["flow:f-fox-udp_complete-0000001"] + [f"rule:{r}" for r in rule_hits],
+        "network": "fox", "detector": "rules", "first_seen": "2022-01-15T00:00:02Z",
+        "last_seen": "2022-01-15T00:00:02Z", "host_ip": None, "src_ip": "192.168.255.254",
+        "dst_ip": "192.168.255.1", "src_port": 40000, "dst_port": dst_port, "protocol": 17,
+        "rf_score": None, "rule_hits": list(rule_hits), "ids_source": None, "signature": None,
+        "user": None, "hostname": None, "summary": "rules detection",
+    }
+
+
+def test_t1048_original_all_rule_needs_both_dns_rules():
+    from sentinelai.frameworks.mapper import map_alerts
+    size_only = map_alerts([_dns_alert(["R-DNS-LARGE-QUERY"])], dns_rule_match="all")
+    assert size_only["candidate_techniques"] == []
+    both = map_alerts([_dns_alert(["R-DNS-VOLUME-HIGH", "R-DNS-LARGE-QUERY"])], dns_rule_match="all")
+    assert [(t["technique_id"], t["support"]) for t in both["candidate_techniques"]] == [("T1048", "weak")]
+
+
+def test_t1048_default_any_rule_is_weak_and_cites_the_rule_that_fired():
+    import pytest
+    from sentinelai.frameworks.mapper import map_alerts
+    result = map_alerts([_dns_alert(["R-DNS-LARGE-QUERY"])])
+    [technique] = result["candidate_techniques"]
+    assert (technique["technique_id"], technique["support"]) == ("T1048", "weak")
+    assert "rule:R-DNS-LARGE-QUERY" in technique["evidence_refs"]
+    assert "rule:R-DNS-VOLUME-HIGH" not in technique["evidence_refs"]
+    assert result["stage_hypotheses"] == []                     # no stage from detector rules alone
+    assert map_alerts([_dns_alert(["R-DNS-LARGE-QUERY"], dst_port=443)], dns_rule_match="any")[
+        "candidate_techniques"] == []                            # only DNS traffic
+    with pytest.raises(ValueError, match="dns_rule_match"):
+        map_alerts([_dns_alert([])], dns_rule_match="some")
+
+
+def test_strong_scan_selection_equals_the_pairwise_definition():
+    # The linear-time selection must give exactly the union of every qualifying pair.
+    import random
+    from itertools import combinations
+    from ipaddress import ip_address
+    from sentinelai.frameworks.mapper import _scans_in_a_qualifying_pair
+
+    def pairwise(scans):
+        refs = set()
+        for (dst_a, flows_a, refs_a), (dst_b, flows_b, refs_b) in combinations(scans, 2):
+            if dst_a != dst_b and flows_a and flows_b and flows_a.isdisjoint(flows_b):
+                refs |= refs_a | refs_b
+        return refs
+
+    rng = random.Random(7)
+    for _ in range(300):
+        scans = []
+        for k in range(rng.randint(0, 12)):
+            flows = {f"flow:f-{rng.randint(0, 6)}" for _ in range(rng.randint(0, 2))}
+            scans.append((ip_address(f"10.0.0.{rng.randint(1, 3)}"), flows, {f"alert:a-{k}"} | flows))
+        chosen = _scans_in_a_qualifying_pair(scans)
+        fast = set().union(*(scans[i][2] for i in chosen)) if chosen else set()
+        assert fast == pairwise(scans)
+
+
+def test_many_scans_from_one_external_source_map_in_linear_time():
+    import time
+    alerts = []
+    for k in range(20_000):
+        alerts.append({
+            "message_id": f"alert-scan{k:011d}", "message_type": "Alert", "schema_version": "1.0",
+            "created_at": "2022-01-18T12:00:00Z", "producer": "detection_agent",
+            "evidence_refs": [f"flow:f-fox-tcp_nocomplete-{k:07d}", "rule:R-MANY-PORTS-5MIN"],
+            "network": "fox", "detector": "rules", "first_seen": "2022-01-18T12:00:00Z",
+            "last_seen": "2022-01-18T12:00:00Z", "host_ip": None, "src_ip": "172.17.130.196",
+            "dst_ip": f"192.168.{k % 4}.{k % 250 + 1}", "src_port": 40000, "dst_port": 22 + k % 1000,
+            "protocol": 6, "rf_score": None, "rule_hits": ["R-MANY-PORTS-5MIN"], "ids_source": None,
+            "signature": None, "user": None, "hostname": None, "summary": "rules detection",
+        })
+    started = time.perf_counter()
+    result = map_alerts(alerts, external_sources=["172.17.130.196"])
+    assert time.perf_counter() - started < 30            # pairwise: 2e8 pairs
+    techniques = {t["technique_id"]: t for t in result["candidate_techniques"]}
+    assert techniques["T1595"]["support"] == "strong"
+    assert [(s["stage"], s["support"]) for s in result["stage_hypotheses"]] == [("reconnaissance", "strong")]

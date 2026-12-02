@@ -39,7 +39,7 @@ In scenario 1, the whole attack (GT-1 and GT-2) forms one incident, and the mist
 
 ## Severity
 
-The attack incident is rated Medium, while the scenario expects High. This follows the O-4 policy: High requires strong Actions on Objectives evidence, and the demo has only weak IDS evidence. Severity is not part of the mapping agreement. The team still needs to decide whether to present Medium with this explanation or add reviewed evidence to the demo.
+The attack incident is rated Medium, while the scenario's ground truth says High. This follows the O-4 policy: High requires strong Actions on Objectives evidence, and the demo has only weak IDS evidence. Severity is not part of the mapping agreement. Resolved on 2 Dec: the policy is kept, and the demo shows both steps: Medium on IDS evidence, then High (incident version 2) after the analyst's reviewed evidence (`reviewed_evidence_scenario_1`). See "Scenario 1 severity decision" in `docs/specs/4_response_agent.md`.
 
 ## Limits
 

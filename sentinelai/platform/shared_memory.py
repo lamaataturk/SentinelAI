@@ -52,6 +52,29 @@ class SharedMemory:
                 ),
             )
 
+    def write_many(self, messages):
+        """Write several messages in one transaction: all of them or none.
+
+        Each message is checked exactly like write(); one invalid message or
+        duplicate ID rejects the whole batch.
+        """
+        rows = []
+        for message in messages:
+            if not isinstance(message, dict):
+                raise ValueError("Message must be a dictionary")
+            try:
+                errors = validate_message(message)
+                body = json.dumps(message, allow_nan=False)
+            except (TypeError, ValueError, AttributeError, KeyError) as exc:
+                raise ValueError("Malformed message") from exc
+            if errors:
+                raise ValueError("; ".join(errors))
+            rows.append((message["message_id"], message["message_type"],
+                         message["created_at"], message["producer"], body))
+
+        with closing(self._connect()) as conn, conn:
+            conn.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?)", rows)
+
     def read(self, message_type=None):
         if message_type is not None and message_type not in MESSAGE_TYPES:
             raise ValueError("Unknown message type")

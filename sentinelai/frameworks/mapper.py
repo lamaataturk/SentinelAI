@@ -1,10 +1,9 @@
 """Map one incident's alerts to defensive ATT&CK and Kill Chain hypotheses."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from ipaddress import ip_address
-from itertools import combinations
 from pathlib import Path
 import json
 
@@ -165,14 +164,51 @@ def _map_scans(alerts, rule, external, authorized, techniques, stages):
             by_source[ip_address(alert["src_ip"])].append((ip_address(alert["dst_ip"]), flows, refs))
 
     for scans in by_source.values():
-        for (dst_a, flows_a, refs_a), (dst_b, flows_b, refs_b) in combinations(scans, 2):
-            if dst_a != dst_b and flows_a and flows_b and flows_a.isdisjoint(flows_b):
-                refs = refs_a | refs_b
-                _record(techniques, "T1595", "strong", refs)
-                _record_stage(stages, rule, "reconnaissance", "strong", refs)
+        chosen = _scans_in_a_qualifying_pair(scans)
+        if chosen:
+            refs = set().union(*(scans[i][2] for i in chosen))
+            _record(techniques, "T1595", "strong", refs)
+            _record_stage(stages, rule, "reconnaissance", "strong", refs)
 
 
-def _map_observations(alert, observed, rules, techniques, stages, scan_source):
+def _scans_in_a_qualifying_pair(scans):
+    """Indices of scans that pair with at least one other scan of the same source to a
+    different target, both with non-empty and disjoint flow evidence.
+
+    Same result as checking every pair (the union of the refs of all qualifying pairs
+    is the union of the refs of these scans), but linear in the number of scans instead
+    of quadratic: a real incident holds tens of thousands of scan alerts.
+    """
+    usable = [i for i, (_, flows, _) in enumerate(scans) if flows]
+    per_target = Counter(scans[i][0] for i in usable)
+    by_flow = defaultdict(list)
+    for i in usable:
+        for flow in scans[i][1]:
+            by_flow[flow].append(i)
+    chosen = []
+    for i in usable:
+        target, flows, _ = scans[i]
+        other_targets = len(usable) - per_target[target]
+        if not other_targets:
+            continue
+        sharing = {j for flow in flows for j in by_flow[flow] if scans[j][0] != target}
+        if other_targets > len(sharing):
+            chosen.append(i)
+    return chosen
+
+
+# How the detector rules O-1 lists for T1048 combine on one alert:
+#   "any" (default since 2 Dec 2026): one listed DNS rule on DNS traffic gives weak
+#         T1048. Decided by Reem (to be confirmed with Omar): AIT's exfiltration is
+#         low and slow, the tuned volume rule never fires on it, so with "all" the
+#         detector route to T1048 was unreachable. O-1's weak criterion ("outbound
+#         transfer indicators consistent with ...") covers the size rule alone.
+#   "all" (the original O-3 rule): every listed DNS rule must fire.
+# Support is never strong from detector rules; that needs reviewed evidence.
+DNS_RULE_MATCHES = ("all", "any")
+
+
+def _map_observations(alert, observed, rules, techniques, stages, scan_source, dns_rule_match="any"):
     for technique, (weak_kind, strong_kind, stage_kind, stage) in _OBSERVATION_RULES.items():
         # Scan observations follow the source rules of _map_scans: an authorized
         # source is omitted, and a known source that is not declared external
@@ -186,8 +222,10 @@ def _map_observations(alert, observed, rules, techniques, stages, scan_source):
         dns_hits = set()
         if technique == "T1048" and alert["dst_port"] == 53 and alert["protocol"] in (6, 17):
             required = set(rule["detection_rule_ids"])
-            if required and required.issubset(alert["rule_hits"]):
+            if dns_rule_match == "all" and required and required.issubset(alert["rule_hits"]):
                 dns_hits = required
+            elif dns_rule_match == "any":
+                dns_hits = required.intersection(alert["rule_hits"])
         if not (weak_logs or strong_logs or dns_hits):
             continue
 
@@ -208,12 +246,16 @@ def map_alerts(
     external_sources: Iterable[str] = (),
     authorized_scan_sources: Iterable[str] = (),
     observations: Iterable[EvidenceObservation] = (),
+    dns_rule_match: str = "any",
 ) -> dict[str, list[dict]]:
     """Return the two mapping fields for one IncidentUpdate.
 
     Source roles and reviewed observations are supplied by the investigation
     caller for this incident's network. See docs/frameworks/o3-mapper.md.
+    dns_rule_match: see DNS_RULE_MATCHES ("any" is the default).
     """
+    if dns_rule_match not in DNS_RULE_MATCHES:
+        raise ValueError(f"dns_rule_match must be one of {DNS_RULE_MATCHES}")
     alerts_by_id = _incident_alerts(alerts)
     observed_by_id = _index_observations(observations, alerts_by_id)
     names, rules, stage_order = _load_catalogs()
@@ -223,7 +265,7 @@ def map_alerts(
     _map_scans(alerts_by_id.values(), rules["T1595"], external, authorized, techniques, stages)
     for alert_id, alert in alerts_by_id.items():
         _map_observations(alert, observed_by_id[alert_id], rules, techniques, stages,
-                          _scan_source(alert, external, authorized))
+                          _scan_source(alert, external, authorized), dns_rule_match)
     return {
         "candidate_techniques": [
             {"technique_id": technique, "name": names[technique], "support": support,

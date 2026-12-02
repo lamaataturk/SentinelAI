@@ -70,6 +70,34 @@ Use a suspected observation when the log supports the corresponding weak criteri
 
 A second, different alert type in the same incident that supports the same technique also counts as stage evidence. Supply it as the stage observation on the alert, citing the other alert's log. The Investigation Agent uses this rule. It supports at most a weak stage, so supply it only with a suspected technique observation. A strong stage needs reviewed evidence specific to the stage. The `stage_support_policy` in `technique_stage_mapping.json` states the same rule.
 
+## T1048 from detector DNS rules (decision of 2 Dec 2026)
+
+**Decision (made by Reem, to be confirmed with Omar):** a Detection Agent alert on DNS traffic (destination port 53, TCP or UDP) gives **weak** T1048 when **any one** of the rules O-1 lists for T1048 fires (`R-DNS-VOLUME-HIGH`, `R-DNS-LARGE-QUERY`). This is the default (`dns_rule_match="any"`). The original rule, both DNS rules on the same alert, stays available as `dns_rule_match="all"`.
+
+**Why:**
+* AIT's DNS exfiltration is low and slow (about 20 DNS flows per 5 minutes). Tuned on the non-test networks, `R-DNS-VOLUME-HIGH` fires only at ≥ 1000 DNS flows per window and never fires on it. With "all", the detector route to T1048 could not be reached, so the system could never name the exfiltration it detects.
+* O-1's weak criterion ("outbound transfer indicators consistent with unauthorized data movement over an alternative channel") is met by large DNS flows alone. Its stated limitation (size and volume cannot establish content or authorization) is why the support stays **weak**.
+* What does not change: support from detector rules is never strong (strong needs a reviewed `alternative_exfiltration_verified` observation), no Kill Chain stage is added from rules alone, and severity is unaffected (single weak techniques stay Low under O-4).
+* Known cost (measured on santos, validation): large-but-benign DNS hosts also get weak T1048 (22 of 25 incidents there). Weak means "possible"; the report says so.
+
+### Verification against O-1, O-3, O-4 and O-7 (2 Dec 2026)
+Checked so the owner can sign off without re-running anything:
+
+| Criterion | Evidence | Result |
+|---|---|---|
+| O-1 lists the rules for T1048 but does not require both on one alert | `technique_stage_mapping.json`, `O1-T1048.detection_rule_ids` | consistent with "any" |
+| Detector rules give T1048 **weak** only, never strong | `test_t1048_default_any_rule_is_weak_and_cites_the_rule_that_fired`; final run: every T1048 finding on all 5 test networks is weak | pass |
+| Only DNS alerts (port 53, TCP/UDP) qualify | `test_dns_rule_pair_requires_dns_transport_and_destination` | pass |
+| No Kill Chain stage from rules alone | `test_dns_indicators_leave_exfiltration_weak_and_stage_unmapped`; final run: no stage on any of the 133 incidents | pass |
+| O-4 severity unchanged by weak T1048 | final run: all 133 assessments Low (`SEV-LIMITED-EVIDENCE` / `SEV-SINGLE-*`); `tests/test_response_severity.py` | pass |
+| O-7 agreement on AIT-ADS alerts unchanged | `tests/test_o7_mapping_agreement.py` | pass |
+| Original rule still available | `test_t1048_original_all_rule_needs_both_dns_rules` (`dns_rule_match="all"`) | pass |
+
+O-tests: 45 passed. **Owner sign-off: Omar** (one line in `docs/project_status.md` closes it).
+
+## Performance
+`_map_scans` decides strong T1595 by looking for two scans from the same external source to different targets with disjoint flow evidence. It used to compare every pair (quadratic: about 1.25 billion pairs for the 50,000 scan alerts of the fox attack). It now selects the scans that belong to at least one such pair in linear time; the result is identical (`test_strong_scan_selection_equals_the_pairwise_definition`, 300 randomized cases) and 20,000 scans map in seconds.
+
 ## Run the checks
 
 From the repository root:

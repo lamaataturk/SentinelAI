@@ -54,6 +54,19 @@ On fox, harrison, wheeler and wilson, 69–89% of all alerts are kept because th
 - **Scenario 1 (web attack):** the whole attack is one incident, the DNS theft 6 h later joins by a weak long-gap link, the mistyped password stays alone. Techniques (all weak): T1048, T1059, T1190, T1548.003, T1595; stages: reconnaissance, actions on objectives.
 - **Scenario 2 (innocent but noisy):** 4 incidents, monitoring scan routine, the admin's sudo gets only weak T1548.003 (must be rated Low), no stages, no long-gap joins.
 
+Severity through the Response Agent (re-run 2 Dec, also checked by `tests/test_h7_end_to_end.py`):
+
+| Scenario / incident | Evidence the agents have | Assessed severity | Policy rule |
+|---|---|---|---|
+| 1 · attack (GT-1 + GT-2) | IDS signatures only | Medium | `SEV-MULTISTAGE-WEAK` |
+| 1 · attack | + reviewed DNS capture only | Medium | `SEV-STRONG-EVIDENCE` |
+| 1 · attack | + reviewed exploit only | Medium | `SEV-STRONG-EVIDENCE` |
+| 1 · attack | + reviewed exploit **and** DNS exfiltration (`reviewed_evidence_scenario_1`) | **High** (new incident version 2) | `SEV-MULTISTAGE-OBJECTIVE` |
+| 1 · mistyped password | one unmapped alert | Low | `SEV-SINGLE-UNMAPPED` |
+| 2 · every incident (4) | IDS signatures only | Low | `SEV-LIMITED-EVIDENCE` |
+
+The scenario's "High" is the true severity of the attack. The agents rate the evidence they hold, so with IDS signatures alone the attack is Medium; see `docs/specs/4_response_agent.md` ("Scenario 1 severity decision").
+
 ## Limitations
 
 - The attack is still split into 5–8 incidents; the extra pieces are small, often steps on other hosts with no shared IP in the CSV.

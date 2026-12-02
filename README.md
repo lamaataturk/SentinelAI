@@ -45,7 +45,11 @@ python -m pytest
 ```
 python scripts/make_fixtures.py      # rebuild the example data
 python scripts/check_contracts.py    # check data and messages against the contracts
-python scripts/build_features.py --data-dir data/raw/ait --networks fox   # H-5: AIT zips -> data/processed/
+python scripts/build_features.py --data-dir data/raw/ait/downloads --networks all   # H-5: AIT zips -> data/processed/
+python scripts/run_malak_pipeline.py --data data/processed --train-networks russellmitchell,shaw --validation-networks santos --test-networks fox,harrison,wardbeck,wheeler,wilson   # M-1..M-6 (slide 17)
+python scripts/run_live_pipeline.py --features data/processed/features_fox.csv.gz --model outputs/malak_random_forest.joblib   # ALL-3 live run
+python scripts/evaluate_detection.py      # confusion matrices per test network, recall per attack type (saved models, no refit)
+python scripts/lono_model_selection.py   # validation-only model check, leave one non-test network out
 ```
 
 | Task | Where |
@@ -83,15 +87,15 @@ python scripts/build_features.py --data-dir data/raw/ait --networks fox   # H-5:
 
 | Agent | Owner | Writes | Where | Status in this repo |
 |---|---|---|---|---|
-| Detection | Malak | `Alert` | `sentinelai/detection/` | Not merged into `main` yet; fixtures stand in |
-| Investigation | Reem | `IncidentUpdate` | `sentinelai/investigation/` | Merged (batch pipeline on AIT-ADS alerts; no `run(message, memory)` adapter yet) |
+| Detection | Malak | `Alert` | `sentinelai/detection/` | Merged; evaluated on the real AIT feature files (H-6 split), results in `docs/specs/2_detection_agent.md` |
+| Investigation | Reem | `IncidentUpdate` | `sentinelai/investigation/` | Merged; batch pipeline on AIT-ADS alerts and live adapter `InvestigationAgent.run(message, memory)` (`live.py`) |
 | Response | Omar | `Assessment` | `sentinelai/response/` | Merged, has `run(message, memory)` |
 | Reporting | Lama | report files | `sentinelai/reporting/` | Merged (L-4, L-5) |
 
 ATT&CK / Kill Chain knowledge base and mapper (Omar): `sentinelai/frameworks/`.
 
 ## Ground rules
-- **IP addresses are never dropped** from features, alerts or incidents.
+- **IP addresses are never dropped** from features, alerts or incidents. They are context (windows, linking, reports), **not model inputs** (`docs/contracts/feature_contract.md`).
 - Agents talk only through shared memory, using the four message types.
 - No agent reads `label`/`label_raw` at runtime.
 - All recommendations are advice only (`requires_human_approval = true`).
@@ -120,7 +124,7 @@ Messages are never updated or deleted.
 A scheduler, not an agent. `run_once()` routes new messages: `Alert` → Investigation, `IncidentUpdate` → Response, `Assessment` → creates one `ReportRequest` per assessment, `ReportRequest` → Reporting. Each agent implements `run(self, message, memory)`. Processed IDs are kept in memory (a restart reprocesses; agents are written to be idempotent). An agent passed as `None` is skipped and its messages wait for a later run. If an agent fails on a message, the error is logged and listed under `errors` in the result, the other messages carry on, and the failed message is retried on the next run.
 
 ### L-4 Reporting Agent: `sentinelai/reporting/reporting_agent.py`
-`ReportingAgent(output_dir, flow_ids=None).run(report_request, memory)` writes `<output_dir>/<request_id>.md`. It refuses to write a report if evidence validation fails or if the assessment does not belong to the latest incident version. Sections: overview, timeline, detection evidence (IPs, RF score, rule hits), possible ATT&CK techniques, possible Kill Chain stages, severity, recommendations (advice only), uncertainty, benign explanations, human review, evidence validation. Every statement cites the message it comes from.
+`ReportingAgent(output_dir, flow_ids=None).run(report_request, memory)` writes `<output_dir>/<request_id>.md`. It refuses to write a report if evidence validation fails or if the assessment does not belong to the latest incident version. Sections: overview, timeline, detection evidence (IPs, RF score, rule hits), possible ATT&CK techniques, possible Kill Chain stages, severity, recommendations (advice only), uncertainty, benign explanations, human review, evidence validation. Every statement cites the message it comes from. An incident with more than `detail_limit` alerts (default 50) gets grouped sections (timeline per period, evidence per alert type, hosts) and every alert with all its references in `<request_id>.evidence.csv`; smaller incidents keep the per-alert format.
 
 ### L-5 Evidence traceability: `sentinelai/reporting/traceability.py`
 `EvidenceValidator().validate(memory, flow_ids=None)` runs `validate_bundle` on every stored message, then checks incident alert references, finding evidence, human-approval flags and report request consistency. Returns `{"valid", "messages_checked", "errors", "flow_references_checked"}`.
@@ -232,15 +236,14 @@ python scripts/run_platform.py --mode live
 
 `tests/test_platform_integration.py` already runs the real Response Agent and Reporting Agent through the orchestrator on fixture incidents and serves the result through the API in live mode.
 
-Still needed for full integration (outside L-6):
-* Detection Agent (Malak) merged into `main`, writing `Alert`s.
-* A `run(message, memory)` adapter for the Investigation Agent (it is a batch pipeline today), or a batch step that writes its `IncidentUpdate`s to the live database.
-* Real feature file (Habiba) for flow reference checks.
-* An end-to-end run on one AIT network (integration checklist, `docs/integration_checklist.md`).
+All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_live_pipeline.py --features data/processed/features_fox.csv.gz --model outputs/malak_random_forest.joblib`. Evidence for the seven checklist items: `docs/integration_checklist.md`.
 
 ## Known limitations
 
-* Fixture-only demo: the full five-agent pipeline has not been run end to end on real data.
+* The full pipeline runs end to end on all 5 real test networks. Every real attack incident is rated Low: detector alerts alone give only weak technique support (`docs/integration_checklist.md`).
+* DNS exfiltration that runs from the start of a capture is recovered on four of the five test networks; on harrison it is under the size rule (397 vs 450 bytes) and 23,104 attack alerts are filtered as routine (6.8% of alerted attack flows over all five).
+* T1048 from detector alerts is weak only, and also appears on large-but-benign DNS incidents (`docs/frameworks/o3-mapper.md`).
+* The Random Forest's decision threshold does not transfer across networks (leave-one-network-out: best 0.02–0.06 vs 0.40 tuned on santos).
 * Evidence validation covers the whole database, not one incident. Reference checks show that cited items exist; they do not show that an attack happened. Rule definitions and `raw_log:` references are not verified.
 * The generated Markdown is not re-checked against every source field.
 * The Reporting Agent prints the `review_status` stored in the Assessment (always `pending`, because agent messages are immutable); the current decision is in the dashboard / `/api/reviews`.
@@ -263,6 +266,9 @@ Still needed for full integration (outside L-6):
 | `test_platform_reviews.py` | 20 | L-6 reviews: approve, reject, persistence, history, duplicates, invalid input, outdated versions |
 | `test_platform_demo.py` | 14 | L-6 demo initialisation, no duplicates, demo/live separation, configuration, flow files |
 | `test_platform_integration.py` | 11 | Orchestrator + real Response/Reporting agents → API; every dashboard page via Streamlit AppTest against a running API |
+| `test_h7_end_to_end.py` | 15 | H-7: all four agents through the orchestrator (scenarios 1 and 2 with their agreed severities, Detection Agent → report, restart, batches, invalid/missing input, real AIT data when `data/processed/` exists; severity transitions Low→Medium, Medium→High→Critical, no inflation by repeats) |
+| `test_r2_routine_baseline.py` | 15 | Rule 2: attacks from the first second, low-and-slow DNS exfiltration, normal DNS/IDS noise, warm-up, empty and incomplete captures, mixed traffic |
+| `test_reporting_scale.py` | 4 | Grouped report and complete evidence export for a 20,000-alert incident; 100,000-message evidence validation |
 | others | rest | Data pipeline, detection, investigation, frameworks and Response Agent (teammates) |
 
 ## Folders

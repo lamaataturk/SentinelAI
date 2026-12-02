@@ -2,11 +2,22 @@
 from sentinelai.contracts.messages import validate_bundle
 
 
+class _MessageIndex:
+    """The messages already read, looked up by ID (one read instead of one query per ID)."""
+
+    def __init__(self, messages):
+        self._by_id = {message["message_id"]: message for message in messages}
+
+    def get(self, message_id):
+        return self._by_id.get(message_id)
+
+
 class EvidenceValidator:
 
     def validate(self, memory, flow_ids=None):
 
         messages = memory.read()
+        index = _MessageIndex(messages)
 
         errors = validate_bundle(messages, flow_ids)
 
@@ -16,7 +27,7 @@ class EvidenceValidator:
 
             if message_type == "IncidentUpdate":
                 errors.extend(
-                    self._validate_incident(message, memory)
+                    self._validate_incident(message, index)
                 )
 
             elif message_type == "Assessment":
@@ -26,7 +37,7 @@ class EvidenceValidator:
 
             elif message_type == "ReportRequest":
                 errors.extend(
-                    self._validate_request(message, memory)
+                    self._validate_request(message, index)
                 )
 
         return {
