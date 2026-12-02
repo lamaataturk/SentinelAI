@@ -17,6 +17,20 @@
 
 Report sections: timeline · evidence (with IPs) · ML scores and rule hits · possible techniques · attack stage · severity and why · advice · uncertainty · innocent explanations.
 
+### Large incidents (2 Dec 2026)
+An incident with more than `detail_limit` alerts (default 50, `ReportingAgent(..., detail_limit=…)`) gets grouped sections instead of one entry per alert (`sentinelai/reporting/summary.py`); smaller incidents keep the original format byte for byte.
+
+* **Investigation conclusions**: alert, host and IP counts, techniques, stages, evidence-based severity, each with its source.
+* **Event timeline (summary)**: alerts per period (10 min, 1 h or 1 day depending on the span), main alert types per period, first and last alert, busiest period.
+* **Detection statistics**: alerts per detector; **rule contributions** (alerts each rule fired on, share); **Random Forest scores** (min, median, 90th percentile, max and a histogram).
+* **Source and destination context**: top source IPs, destination IPs and destination ports.
+* **Evidence grouped by alert type**: count, first and last time, distinct sources and destinations.
+* **Representative alerts** in full (first and last of each type, highest scores).
+* Technique and stage lines with more than 20 evidence references show counts per kind and the first 20.
+* Every line cites example alert IDs; **every alert** with all its evidence references is written to `<request_id>.evidence.csv` next to the report. Nothing is dropped.
+
+Measured on the real fox main incident (52,888 alerts; database of 106,155 messages): report **16.4 KB** (was 35 MB with one section per alert), evidence export 13.6 MB, Reporting Agent run 37.2 s including evidence validation of the whole database, peak Python memory 371 MB (`tracemalloc`). Evidence validation alone: 3.9 s (was over 10 minutes before the linear duplicate check). Tests: `tests/test_reporting_scale.py` (20,000-alert incident; 100,000-message validation).
+
 ## Shared memory (SQLite)
 - Table `messages(message_id PK, message_type, created_at, producer, body JSON)`. `scripts/check_contracts.py --sqlite` reads this table.
 - Index `idx_messages_type` on `message_type`. Incident versions: `latest_incident(id)` reads all `IncidentUpdate`s of that incident and returns the highest `version`.

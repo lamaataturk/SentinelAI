@@ -3,16 +3,25 @@ from pathlib import Path
 import re
 
 from sentinelai.contracts.messages import validate_message
+from sentinelai.reporting import summary
 from sentinelai.reporting.traceability import EvidenceValidator
 
 class ReportingAgent:
+    """L-4 Reporting Agent.
 
-    def __init__(self, output_dir="reports", flow_ids=None):
+    detail_limit: incidents with at most this many alerts list every alert (the
+    original format). Larger incidents get grouped summary sections and every alert
+    with its evidence references goes to <request_id>.evidence.csv next to the report
+    (sentinelai/reporting/summary.py).
+    """
+
+    def __init__(self, output_dir="reports", flow_ids=None, detail_limit=50):
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.reports = {}
         self.validator = EvidenceValidator()
         self.flow_ids = flow_ids
+        self.detail_limit = int(detail_limit)
 
     def run(self, message, memory):
 
@@ -77,12 +86,23 @@ class ReportingAgent:
 
         alerts.sort(key=lambda alert: alert["first_seen"])
 
+        request_id = message["message_id"]
+
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", request_id):
+            raise ValueError("Invalid report filename")
+
+        export_name = None
+        if len(alerts) > self.detail_limit:
+            export_name = f"{request_id}.evidence.csv"
+            summary.write_evidence_export(alerts, self.output_dir / export_name)
+
         report = self.generate_report(
             incident,
             assessment,
             alerts,
             missing_alerts,
-            message["message_id"],
+            request_id,
+            export_name=export_name,
         )
         report += "\n## 11. Evidence Validation\n\n"
         report += "- Stored-message validation: Passed\n"
@@ -98,11 +118,6 @@ class ReportingAgent:
             "the correctness of cybersecurity interpretations.\n"
         )
     
-        request_id = message["message_id"]
-
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", request_id):
-            raise ValueError("Invalid report filename")
-
         path = self.output_dir / f"{request_id}.md"
         path.write_text(report, encoding="utf-8")
 
@@ -117,6 +132,7 @@ class ReportingAgent:
         alerts,
         missing_alerts,
         request_id,
+        export_name=None,
     ):
 
         incident_id = incident["incident_id"]
@@ -141,9 +157,38 @@ class ReportingAgent:
             f"- End: {incident['end_time']} {incident_ref}",
             f"- Confidence: {incident['confidence']} {incident_ref}",
             "",
-            "## 2. Event Timeline",
-            "",
         ]
+
+        if export_name:
+            lines.extend(summary.conclusions(incident, assessment, len(alerts)))
+            lines.extend(summary.summary_sections(incident, alerts, export_name))
+
+        else:
+            lines.extend(self._detailed_sections(alerts))
+
+        lines.extend(self._finding_sections(incident, incident_ref, export_name))
+
+        lines.extend([
+            "## 6. Severity Assessment",
+            "",
+            f"**Assigned severity:** "
+            f"{assessment['severity']} {assessment_ref}",
+            f"**Policy:** "
+            f"{assessment['policy_rule_id']} {assessment_ref}",
+            "",
+        ])
+
+        for reason in assessment["severity_reasons"]:
+            lines.append(f"- {reason} {assessment_ref}")
+
+        return "\n".join(self._closing_sections(
+            lines, incident, assessment, missing_alerts, incident_ref, assessment_ref
+        )) + "\n"
+
+    @staticmethod
+    def _detailed_sections(alerts):
+        """Sections 2 and 3 with one entry per alert (incidents up to detail_limit)."""
+        lines = ["## 2. Event Timeline", ""]
 
         if not alerts:
             lines.append("No referenced alerts are available.")
@@ -185,6 +230,13 @@ class ReportingAgent:
                 "",
             ])
 
+        return lines
+
+    @staticmethod
+    def _finding_sections(incident, incident_ref, export_name):
+        """Sections 4 and 5: techniques and Kill Chain stages with their evidence."""
+        lines = []
+
         lines.extend([
             "## 4. Possible MITRE ATT&CK Techniques",
             "",
@@ -194,8 +246,7 @@ class ReportingAgent:
             lines.append("No candidate techniques recorded.")
 
         for technique in incident["candidate_techniques"]:
-            refs = ", ".join(technique["evidence_refs"])
-            refs = refs or "No supporting references recorded"
+            refs = summary.refs_line(technique["evidence_refs"], export_name)
 
             lines.append(
                 f"- Possible {technique['technique_id']} "
@@ -214,8 +265,7 @@ class ReportingAgent:
             lines.append("Attack progression is undetermined.")
 
         for stage in incident["stage_hypotheses"]:
-            refs = ", ".join(stage["evidence_refs"])
-            refs = refs or "No supporting references recorded"
+            refs = summary.refs_line(stage["evidence_refs"], export_name)
 
             lines.append(
                 f"- Possible stage: {stage['stage']} — "
@@ -223,20 +273,12 @@ class ReportingAgent:
                 f"Evidence: {refs}. {incident_ref}"
             )
 
-        lines.extend([
-            "",
-            "## 6. Severity Assessment",
-            "",
-            f"**Assigned severity:** "
-            f"{assessment['severity']} {assessment_ref}",
-            f"**Policy:** "
-            f"{assessment['policy_rule_id']} {assessment_ref}",
-            "",
-        ])
+        lines.append("")
+        return lines
 
-        for reason in assessment["severity_reasons"]:
-            lines.append(f"- {reason} {assessment_ref}")
-
+    @staticmethod
+    def _closing_sections(lines, incident, assessment, missing_alerts, incident_ref, assessment_ref):
+        """Sections 7 to 10, appended to lines."""
         lines.extend([
             "",
             "## 7. Defensive Recommendations",
@@ -289,4 +331,4 @@ class ReportingAgent:
             "making a final determination or approving actions.",
         ])
 
-        return "\n".join(lines) + "\n"
+        return lines
