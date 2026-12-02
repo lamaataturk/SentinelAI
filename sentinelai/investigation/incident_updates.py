@@ -34,7 +34,7 @@ def alert_message(r: dict) -> dict:
 
 def incident_updates(a: pd.DataFrame, g: pd.DataFrame, links: pd.DataFrame, inc: pd.DataFrame,
                      network: str, external_sources=(), alert_messages=None,
-                     reviewed_observations=()) -> list[dict]:
+                     reviewed_observations=(), dns_rule_match="all") -> list[dict]:
     """One IncidentUpdate per non-routine incident, in time order.
 
     alert_messages: optional {alert_id: original Alert message}. When given, the O-3
@@ -44,6 +44,8 @@ def incident_updates(a: pd.DataFrame, g: pd.DataFrame, links: pd.DataFrame, inc:
     reviewed_observations: optional EvidenceObservations from analyst review or host
         telemetry (e.g. "alternative_exfiltration_verified"). Each goes to the incident
         that holds its alert. IDS signatures alone never produce these.
+    dns_rule_match: passed to the O-3 mapper; "all" is the agreed behaviour, "any" is
+        the T1048 proposal awaiting Omar's decision (docs/frameworks/o3-mapper.md).
     """
     if not knowledge.MAPPER_AVAILABLE:
         raise RuntimeError("Omar's O-3 mapper (sentinelai/frameworks/mapper.py) is not in the repo yet")
@@ -61,7 +63,8 @@ def incident_updates(a: pd.DataFrame, g: pd.DataFrame, links: pd.DataFrame, inc:
         reviewed = [o for x in rows for o in reviewed_by_alert.get(x["alert_id"], ())]
         mapping = knowledge.map_alerts([alert_messages.get(x["alert_id"]) or alert_message(x) for x in rows],
                                        external_sources=external_sources,
-                                       observations=knowledge.observations_for(sub) + reviewed)
+                                       observations=knowledge.observations_for(sub) + reviewed,
+                                       dns_rule_match=dns_rule_match)
         lr = links_by_inc[r.incident_id].to_dict("records") if r.incident_id in links_by_inc else []
         ips = sorted({ip for col in ("host_ip", "src_ip", "dst_ip") if col in sub for ip in sub[col].dropna()})
         notes = []
@@ -80,6 +83,10 @@ def incident_updates(a: pd.DataFrame, g: pd.DataFrame, links: pd.DataFrame, inc:
             notes.append(f"{r.weak_links} weak link(s) in total.")
         if r.groups == 1:
             notes.append("Single alert group; nothing else linked to it.")
+        if getattr(r, "baseline_persistent", 0):
+            notes.append(f"{int(r.baseline_persistent)} alert group(s) of technique evidence were already present "
+                         "during the routine-baseline window; kept because the start of a capture is not known "
+                         "to be clean (Rule 2 exception). This alone is not proof of an attack.")
         firsts = groups_by_inc[r.incident_id].sort_values("first_ts")["first_alert"].tolist()
         msgs.append({
             "message_id": f"incupd-{network}-{n:06d}", "message_type": "IncidentUpdate",

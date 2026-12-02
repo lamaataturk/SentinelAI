@@ -107,11 +107,13 @@ class InvestigationAgent:
     reviewed_observations: EvidenceObservations from analyst review or host telemetry.
         Adding some later (add_reviewed_observations) makes the next run write a new
         incident version when they change what the mapper concludes.
+    dns_rule_match: "all" (agreed O-3 behaviour) or "any" (T1048 proposal, off by default).
     """
 
     def __init__(self, cfg: CorrelationConfig = CorrelationConfig(), *, external_sources=(),
-                 reviewed_observations: Iterable = ()):
+                 reviewed_observations: Iterable = (), dns_rule_match: str = "all"):
         self.cfg = cfg
+        self.dns_rule_match = dns_rule_match
         self._external = external_sources
         self._reviewed = list(reviewed_observations)
         self._investigated: dict[str, frozenset] = {}
@@ -147,7 +149,8 @@ class InvestigationAgent:
         drafts = incident_updates(a, g, links, inc, network,
                                   external_sources=self._external_for(network),
                                   alert_messages=by_id,
-                                  reviewed_observations=[o for o in self._reviewed if o.alert_id in by_id])
+                                  reviewed_observations=[o for o in self._reviewed if o.alert_id in by_id],
+                                  dns_rule_match=self.dns_rule_match)
 
         latest = {}
         pattern = re.compile(rf"^inc-{re.escape(network)}-[0-9a-f]{{12}}$")
