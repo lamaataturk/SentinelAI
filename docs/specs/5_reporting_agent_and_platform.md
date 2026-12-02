@@ -33,6 +33,18 @@ Measured on the real fox main incident (52,888 alerts; database of 106,155 messa
 
 **Format decision (Reem, 2 Dec 2026; for Lama to review as owner):** this is the report format for the project. It keeps L-4 (every statement cites an alert, flow or incident ID: the summary cites example alert IDs and the evidence export lists every alert with all its references) and L-5 (`EvidenceValidator` checks the whole database, and the export lets anyone trace any alert back to its flows). Small incidents are unchanged byte for byte, so existing report tests and examples still hold.
 
+**Verification against L-4 and L-5 on the final run (2 Dec 2026)**, main incident of each test network:
+
+| Network | Incident alerts | Evidence export rows | Same alert set | Every exported alert exists | Report | Evidence validation |
+|---|---:|---:|---|---|---:|---|
+| fox | 52,935 | 52,935 | yes | yes | 17.2 KB | valid |
+| harrison | 70,945 | 70,945 | yes | yes | 19.0 KB | valid |
+| wardbeck | 47,146 | 47,146 | yes | yes | 21.5 KB | valid |
+| wheeler | 92,891 | 92,891 | yes | yes | 18.8 KB | valid |
+| wilson | 94,848 | 94,848 | yes | yes | 14.8 KB | valid |
+
+Every report cites its incident ID, uses "possible" wording and never states a confirmed attack. Each of the 133 assessments refers to its incident's latest version and all 127 recommendations require human approval. Reporting and platform tests: 168 passed (`test_reporting_agent`, `test_reporting_scale`, `test_traceability`, `test_shared_memory`, `test_orchestrator`, `test_platform_*`, `test_response_*`). **Owner sign-off: Lama** (one line in `docs/project_status.md` closes it).
+
 ## Shared memory (SQLite)
 - Table `messages(message_id PK, message_type, created_at, producer, body JSON)`. `scripts/check_contracts.py --sqlite` reads this table.
 - Index `idx_messages_type` on `message_type`. Incident versions: `latest_incident(id)` reads all `IncidentUpdate`s of that incident and returns the highest `version`.

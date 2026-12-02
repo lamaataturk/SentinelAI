@@ -23,9 +23,15 @@ This page is the authoritative status record. The team spreadsheet should be upd
 3. **IP inputs**: final, IPs stay out of the model and are used only as context (`docs/contracts/feature_contract.md`). Reopening it would need new validation-only evidence.
 4. **Report format** (Lama's agent, for Lama to review): grouped summary above 50 alerts plus a complete evidence CSV is the project format; it keeps L-4 and L-5 (`docs/specs/5_reporting_agent_and_platform.md`).
 
-## Still open
-1. **Slides** (everyone): apply `docs/presentation_updates.md` (slides 4, 11, 14, 17, 18, 19 need changes).
-2. **Team review** of decisions 2 and 4 by their owners (Omar, Lama).
+## Finished on 2 Dec 2026
+| Task | Status | Evidence |
+|---|---|---|
+| Slides | **Done** | `docs/presentation_updates.md` applied to `SentinelAI_Final_Presentation.pptx` (slides 4, 11, 13, 14, 17, 18, 19 and speaker notes). |
+| Omar / Lama review material | **Done** | Decisions 2 and 4 verified against O-1/O-3/O-4/O-7 and L-4/L-5 with tests and the final run (`docs/frameworks/o3-mapper.md`, `docs/specs/5_reporting_agent_and_platform.md`). |
+
+## Owner sign-off (only the owners can give it)
+* Omar: T1048 rule (decision 2). Sign-off: ____
+* Lama: report format (decision 4). Sign-off: ____
 
 ## Known limitations
 * Harrison's DNS exfiltration (average 397 bytes) is below the size rule, so 23,104 of its attack alerts are filtered as routine; a lower threshold is not supported by the non-test networks.

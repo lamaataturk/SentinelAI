@@ -1,5 +1,7 @@
 # Presentation updates (slide by slide)
 
+**Applied on 2 Dec 2026** to a copy of the deck, `SentinelAI_Final_Presentation.pptx` (slides 4, 11, 13, 14, 17, 18, 19 and their speaker notes; the original file is unchanged). The deck is kept outside the repository with the other proposal files; the table below records what was changed and why.
+
 Checked on 2 Dec 2026 against the newest SentinelAI deck available, `SentinelAI_Proposal_3 (1) (1).pptx` (19 slides, 23 Nov 2026; it is the proposal deck, no later "final" deck was found). The file was not edited. Slide numbers are the deck's file order (the number printed on each slide is one lower). Every number below comes from the repository's runs; sources are given so each can be checked.
 
 | Slide | Says now | Status | Change to |

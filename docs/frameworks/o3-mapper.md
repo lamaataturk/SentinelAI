@@ -80,6 +80,21 @@ A second, different alert type in the same incident that supports the same techn
 * What does not change: support from detector rules is never strong (strong needs a reviewed `alternative_exfiltration_verified` observation), no Kill Chain stage is added from rules alone, and severity is unaffected (single weak techniques stay Low under O-4).
 * Known cost (measured on santos, validation): large-but-benign DNS hosts also get weak T1048 (22 of 25 incidents there). Weak means "possible"; the report says so.
 
+### Verification against O-1, O-3, O-4 and O-7 (2 Dec 2026)
+Checked so the owner can sign off without re-running anything:
+
+| Criterion | Evidence | Result |
+|---|---|---|
+| O-1 lists the rules for T1048 but does not require both on one alert | `technique_stage_mapping.json`, `O1-T1048.detection_rule_ids` | consistent with "any" |
+| Detector rules give T1048 **weak** only, never strong | `test_t1048_default_any_rule_is_weak_and_cites_the_rule_that_fired`; final run: every T1048 finding on all 5 test networks is weak | pass |
+| Only DNS alerts (port 53, TCP/UDP) qualify | `test_dns_rule_pair_requires_dns_transport_and_destination` | pass |
+| No Kill Chain stage from rules alone | `test_dns_indicators_leave_exfiltration_weak_and_stage_unmapped`; final run: no stage on any of the 133 incidents | pass |
+| O-4 severity unchanged by weak T1048 | final run: all 133 assessments Low (`SEV-LIMITED-EVIDENCE` / `SEV-SINGLE-*`); `tests/test_response_severity.py` | pass |
+| O-7 agreement on AIT-ADS alerts unchanged | `tests/test_o7_mapping_agreement.py` | pass |
+| Original rule still available | `test_t1048_original_all_rule_needs_both_dns_rules` (`dns_rule_match="all"`) | pass |
+
+O-tests: 45 passed. **Owner sign-off: Omar** (one line in `docs/project_status.md` closes it).
+
 ## Performance
 `_map_scans` decides strong T1595 by looking for two scans from the same external source to different targets with disjoint flow evidence. It used to compare every pair (quadratic: about 1.25 billion pairs for the 50,000 scan alerts of the fox attack). It now selects the scans that belong to at least one such pair in linear time; the result is identical (`test_strong_scan_selection_equals_the_pairwise_definition`, 300 randomized cases) and 20,000 scans map in seconds.
 
