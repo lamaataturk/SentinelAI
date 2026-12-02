@@ -26,20 +26,22 @@
 Habiba's H-5 build writes `features_<network>.csv.gz` per network. `scripts/run_malak_pipeline.py --data` takes those files or the folder that holds them. Labels are used for training and evaluation only; the agent drops them before scoring. Pass Habiba's H-6 split with `--train-networks russellmitchell,shaw --validation-networks santos --test-networks fox,harrison,wardbeck,wheeler,wilson` (the same test networks as the Investigation Agent), or give the table a `split` column with `sentinelai.data.split.assign_split()`. With a single network the pipeline makes a row split that is marked development only.
 
 ## Rules
-| Rule ID | Fires when (tuned) | Provisional value | Targets |
-|---|---|---|---|
-| `R-MANY-PORTS-5MIN` | `win5_distinct_dst_ports` ≥ 10 | 20 | scans |
-| `R-DNS-VOLUME-HIGH` | `win5_dns_count` ≥ 1000 | 50 | DNS exfiltration (high volume) |
-| `R-DNS-LARGE-QUERY` | `win5_dns_avg_bytes` ≥ 500 | 150 | DNS exfiltration (large queries) |
+| Rule ID | Fires when (tuned) | Santos-only tuning | Provisional value | Targets |
+|---|---|---|---|---|
+| `R-MANY-PORTS-5MIN` | `win5_distinct_dst_ports` ≥ 10 | 10 | 20 | scans |
+| `R-DNS-VOLUME-HIGH` | `win5_dns_count` ≥ 1000 | 1000 | 50 | DNS exfiltration (high volume) |
+| `R-DNS-LARGE-QUERY` | `win5_dns_avg_bytes` ≥ 450 | 500 | 150 | DNS exfiltration (large queries) |
 
-The thresholds are tuned on the validation network only (`tune_rule_thresholds()`): every combination of `RULE_THRESHOLD_GRID` is scored as a rules-only detector, best F1, then precision, then the higher threshold. The rule IDs are fixed: the O-1 knowledge base maps them to T1595 and T1048. The model bundle stores the tuned values and the Detection Agent applies them.
+**How they are tuned:** on the three non-test networks (russellmitchell, shaw, santos) with `tune_rule_thresholds(..., by_network=True)`. Every combination of `RULE_THRESHOLD_GRID` (1,716) is scored as a rules-only detector on each network separately; the best has the highest mean F1, then mean precision, then the higher thresholds. Rules learn nothing from data, so using the training networks is fair; the test networks are never read. The rule IDs are fixed (O-1 maps them to T1595 and T1048). The model bundle stores the tuned values and the Detection Agent applies them.
 
-What tuning showed on santos (validation):
-* Many ports: precision 0.99 for any threshold from 10 to 100; 10 keeps the most recall.
-* DNS volume: AIT's DNS exfiltration is low and slow (`win5_dns_count` about 19–21), while normal resolvers often pass 50. At every value where the rule fires it only added false positives, so the tuner moved it above every validation value (1000; validation max 641): the rule stays quiet.
-* DNS size: the exfiltration averages about 550 bytes per DNS flow; 500 catches it.
+**Why not santos alone (first tuning, superseded on 2 Dec 2026):** the exfiltration's average DNS flow size is about 459 bytes on russellmitchell, 495 on shaw and 550 on santos. Tuned on santos alone, the size rule landed at 500, above the exfiltration of the other networks (and of three of the five test networks). Across the three networks the mean F1 of the rules is 0.496 with 450 and 0.444 with the santos-only values (russellmitchell 0.316 vs 0.232).
 
-**Consequence for the agents (team decision needed, Omar):** O-1/O-3 maps T1048 from a detector alert only when *both* DNS rules fire. With the tuned volume rule quiet, real AIT DNS exfiltration cannot become T1048 through the detector route. Options: map T1048 from `R-DNS-LARGE-QUERY` alone as weak evidence, or replace the volume rule by a low-and-slow rule. Not changed here, because it is a knowledge-base decision.
+What tuning shows:
+* Many ports: precision 0.99 on santos for any threshold from 10 to 100; 10 keeps the most recall.
+* DNS volume: AIT's DNS exfiltration is low and slow (`win5_dns_count` about 19–21) while normal resolvers often pass 50; wherever the rule fires it only adds false positives, so it is tuned above every non-test value (1000) and stays quiet.
+* DNS size: 450 catches exfiltration averaging 459–550 bytes.
+
+**Consequence for the agents:** because the volume rule stays quiet, T1048 from detector alerts needs one DNS rule, not both (decision of 2 Dec 2026, `docs/frameworks/o3-mapper.md`).
 
 ## Alerts
 One `Alert` per flagged flow, following the message contract. `src_ip` and `dst_ip` come from the flow, and `host_ip` is null. `evidence_refs` cites `flow:<flow_id>` and every rule that fired. The message ID is `alert-` plus 16 hex characters of the flow ID's SHA-256 hash, so a second run writes no duplicates. `rf_score` is set when the Random Forest flags the flow.
@@ -57,20 +59,21 @@ Train: russellmitchell + shaw, 830,303 flows. Validation: santos, 288,537. Test 
 | Approach | Precision | Recall | F1 | FPR | Accuracy | TP | FP | FN | TN |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Rules-only, provisional thresholds | 0.282 | 0.961 | 0.437 | 0.451 | 0.613 | 351,511 | 892,964 | 14,299 | 1,086,776 |
-| Rules-only, tuned on validation | 0.613 | 0.677 | 0.644 | 0.079 | 0.883 | 247,730 | 156,179 | 118,080 | 1,823,561 |
+| Rules-only, tuned on santos only (superseded) | 0.613 | 0.677 | 0.644 | 0.079 | 0.883 | 247,730 | 156,179 | 118,080 | 1,823,561 |
+| **Rules-only, tuned on the non-test networks (deployed)** | 0.545 | 0.789 | 0.645 | 0.122 | 0.864 | 288,602 | 240,675 | 77,208 | 1,739,065 |
 | **RF-only (no IP inputs), deployed** | 0.796 | 0.922 | **0.854** | 0.044 | 0.951 | 337,422 | 86,639 | 28,388 | 1,893,101 |
-| Hybrid OR (RF no IP + tuned rules), agent policy | 0.625 | 0.933 | 0.749 | 0.103 | 0.902 | 341,346 | 204,698 | 24,464 | 1,775,042 |
-| Hybrid AND (RF no IP + tuned rules) | 0.865 | 0.666 | 0.753 | 0.019 | 0.932 | 243,806 | 38,120 | 122,004 | 1,941,620 |
+| Hybrid OR (RF no IP + tuned rules), agent policy | 0.558 | 0.934 | 0.698 | 0.137 | 0.874 | 341,638 | 270,821 | 24,172 | 1,708,919 |
+| Hybrid AND (RF no IP + tuned rules) | 0.834 | 0.777 | 0.805 | 0.029 | 0.941 | 284,386 | 56,493 | 81,424 | 1,923,247 |
 | RF-only (with IP inputs) | 0.890 | 0.836 | 0.862 | 0.019 | 0.958 | 305,916 | 37,781 | 59,894 | 1,941,959 |
-| Hybrid OR (RF with IP + tuned rules) | 0.636 | 0.853 | 0.728 | 0.090 | 0.901 | 311,874 | 178,722 | 53,936 | 1,801,018 |
-| Hybrid AND (RF with IP + tuned rules) | 0.941 | 0.661 | 0.776 | 0.008 | 0.941 | 241,772 | 15,238 | 124,038 | 1,964,502 |
+| Hybrid OR (RF with IP + tuned rules) | 0.544 | 0.854 | 0.664 | 0.132 | 0.865 | 312,251 | 261,990 | 53,559 | 1,717,750 |
+| Hybrid AND (RF with IP + tuned rules) | 0.945 | 0.772 | 0.850 | 0.008 | 0.957 | 282,267 | 16,466 | 83,543 | 1,963,274 |
 
-Hybrid AND is reported on the same rows; the deployed agent uses OR. Selected on validation: RF no IP `max_depth=None, min_samples_leaf=3, threshold=0.40`; RF with IP `max_depth=None, min_samples_leaf=5, threshold=0.40`. Execution time: rule tuning 176 s (1,452 combinations); RF tuning 127 s (no IP) / 109 s (with IP); final fit 21 s / 17 s; scoring all 2.35 M test flows 2.8 s / 2.6 s; rules on the test set 4.7 s.
+Hybrid rows use the deployed rule thresholds (tuned on the non-test networks). Hybrid AND is reported on the same rows; the deployed agent uses OR. Selected on validation: RF no IP `max_depth=None, min_samples_leaf=3, threshold=0.40`; RF with IP `max_depth=None, min_samples_leaf=5, threshold=0.40`. Execution time (final run, 2 Dec 2026): rule tuning 15 s (1,716 combinations, vectorised); RF tuning 161 s (no IP) / 104 s (with IP); final fit 19 s / 17 s; scoring all 2.35 M test flows 2.4 s / 2.4 s; rules on the test set 3.6 s.
 
 **What the table says**
-* Tuning the rules on validation lifts rules-only F1 from 0.44 to 0.64 and cuts the false-positive rate from 45% to 7.9%.
-* The Random Forest beats the rules on unseen networks (F1 0.854 vs 0.644).
-* **The hybrid does not help here.** Hybrid OR finds a little more (recall 0.933) but the rules add about 118,000 false positives, so F1 falls to 0.749. Hybrid AND gives the lowest false-positive rate (1.9%) at much lower recall. The agent keeps the OR policy because a rule hit carries an explainable reason that the Investigation Agent maps to a technique, but the numbers are reported as they are.
+* Tuning the rules on non-test data lifts rules-only F1 from 0.44 to 0.64 and cuts the false-positive rate from 45% to 12%. Tuning across three networks instead of santos alone leaves test F1 the same (0.645 vs 0.644) but moves the balance to recall (0.789 vs 0.677): the size rule now catches 74% of the labelled exfiltration instead of 31%, at the cost of more benign-DNS false positives (the same tunnel-leg flows described below). The choice was made on non-test data; the test row is reported, not used to choose.
+* The Random Forest beats the rules on unseen networks (F1 0.854 vs 0.645).
+* **The hybrid does not help F1 here.** Hybrid OR finds a little more (recall 0.934) but the rules add about 184,000 false positives, so F1 falls to 0.698. Hybrid AND gives a lower false-positive rate (2.9%) at lower recall (F1 0.805). The agent keeps the OR policy because a rule hit carries an explainable reason that the Investigation Agent maps to a technique, but the numbers are reported as they are.
 * Repeated validation (seeds 42–44, `m4_repeated_validation_runs*.csv`) is unstable on the single validation network: no IP F1 0.647 / 0.635 / 0.446; with IP 0.984 / 0.495 / 0.983. One validation network is a weak basis for tuning; read the test table as one run.
 
 Per test network, RF no IP (`m6_per_network.csv`): F1 fox 0.799, harrison 0.943, wardbeck 0.565, wheeler 0.884, wilson 0.896. Wardbeck has the fewest attacks (20,175) and the most false positives (29,390).
@@ -91,12 +94,12 @@ Per test network, RF no IP (`m6_per_network.csv`): F1 fox 0.799, harrison 0.943,
 | AIT attack label | Flows | RF no IP | Rules (tuned) | Hybrid OR | RF with IP |
 |---|---:|---:|---:|---:|---:|
 | host_discover_local | 182,404 | 1.000 | 0.874 | 1.000 | 1.000 |
-| data exfiltration | 93,597 | 0.995 | 0.311 | 0.996 | 0.730 |
-| dirb_scan | 38,401 | 0.348 | 0.280 | 0.436 | 0.192 |
+| data exfiltration | 93,597 | 0.995 | 0.744 | 0.996 | 0.730 |
+| dirb_scan | 38,401 | 0.348 | 0.284 | 0.440 | 0.192 |
 | service_scan | 38,182 | 1.000 | 0.996 | 1.000 | 0.999 |
 | dns_brute_force_start | 7,622 | 0.999 | 0.993 | 0.999 | 0.941 |
 | host_discover_dmz | 2,479 | 0.900 | 0.909 | 0.933 | 0.898 |
-| online_cracking | 2,210 | 0.028 | 0.117 | 0.122 | 0.028 |
+| online_cracking | 2,210 | 0.028 | 0.175 | 0.180 | 0.028 |
 | wpscan | 729 | 0.447 | 0.436 | 0.647 | 0.236 |
 | upload_rce_shell | 21 | 0.286 | 0.667 | 0.857 | 0.095 |
 
@@ -128,7 +131,7 @@ Result: **no candidate meets the rule; the deployed configuration stays.** IP in
 * Models: fixed seed 42; the saved bundles reproduce the M-6 confusion counts exactly. Random Forest probabilities can differ in the 16th significant digit between runs (multi-threaded averaging, `n_jobs=-1`); no decision changed in a full fox re-run (106,044 identical alerts).
 
 ### IP addresses (M-6, both ways)
-IPs are not model inputs. With the encoded IP columns, test F1 is about the same (0.862 vs 0.854) with higher precision and lower false-positive rate (1.9% vs 4.4%), but lower recall (0.836 vs 0.922). The setting was not chosen on the test numbers. With IP inputs the validation F1 (about 0.98, against 0.64 without) promises a large advantage that does not appear on the test networks (0.862 vs 0.854), one seed collapsed to recall 0.33 on validation, and `dst_ip_int` was the 2nd most important feature. Validation on santos is unreliable for both settings (one network); without IP inputs it under-estimates the test score. Each AIT network uses its own addresses (the attacker is a different private IP in every network), so the integers identify networks rather than behaviour. Full reasoning: `docs/contracts/feature_contract.md`.
+IPs are not model inputs (final for this project, 2 Dec 2026). With the encoded IP columns, test F1 is about the same (0.862 vs 0.854) with higher precision and lower false-positive rate (1.9% vs 4.4%), but lower recall (0.836 vs 0.922). The setting was not chosen on the test numbers. With IP inputs the validation F1 (about 0.98, against 0.64 without) promises a large advantage that does not appear on the test networks (0.862 vs 0.854), one seed collapsed to recall 0.33 on validation, and `dst_ip_int` was the 2nd most important feature. Validation on santos is unreliable for both settings (one network); without IP inputs it under-estimates the test score. Each AIT network uses its own addresses (the attacker is a different private IP in every network), so the integers identify networks rather than behaviour. Full reasoning: `docs/contracts/feature_contract.md`.
 
 ## Tests
 `tests/test_malak_detection.py`:

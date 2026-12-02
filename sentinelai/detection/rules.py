@@ -3,8 +3,8 @@
 Rules use only the window features in the shared SentinelAI feature contract.
 The rule IDs are the ones the O-1 knowledge base maps to ATT&CK techniques
 (sentinelai/frameworks/technique_stage_mapping.json), so keep them unchanged.
-The thresholds below were tuned on the H-6 validation network (santos) with
-tune_rule_thresholds() on 2 Dec 2026; the development values are kept in
+The thresholds below were tuned on the non-test networks with
+tune_rule_thresholds(..., by_network=True) on 2 Dec 2026; the development values are kept in
 PROVISIONAL_RULE_THRESHOLDS. The model bundle stores the tuned values it was
 evaluated with, and the Detection Agent applies those.
 """
@@ -17,18 +17,21 @@ import numpy as np
 import pandas as pd
 
 
-# Tuned on validation (santos, 2 Dec 2026; outputs/m3_rule_thresholds.json).
+# Tuned on the three non-test networks (russellmitchell, shaw, santos), mean F1 per
+# network (2 Dec 2026; outputs/m3_rule_thresholds.json). A first tuning on santos
+# alone gave the same values except DNS size 500 (SANTOS_ONLY_RULE_THRESHOLDS).
 # * many ports: 10 (was 20); precision on validation 0.99 from 10 up to 100.
 # * DNS volume: 1000 (was 50). AIT's DNS exfiltration is low and slow (about 20
 #   DNS flows per 5 minutes) while normal resolvers often pass 50, so on
 #   validation this rule only added false positives at every value where it
 #   fires; 1000 is above every validation value (max 641), i.e. it stays quiet.
-# * DNS size: 500 (was 150); win5_dns_avg_bytes counts both directions, and the
-#   exfiltration averages about 550 bytes.
+# * DNS size: 450 (was 150). win5_dns_avg_bytes counts both directions; the
+#   exfiltration averages about 459 (russellmitchell), 495 (shaw) and 550 (santos)
+#   bytes, so a threshold chosen on santos alone (500) missed the other networks.
 RULE_THRESHOLDS = {
     "many_ports_5min": 10,
     "dns_volume_high": 1000,
-    "dns_large_query_avg_bytes": 500,
+    "dns_large_query_avg_bytes": 450,
 }
 
 RULE_DEFINITIONS = {
@@ -56,6 +59,13 @@ RULE_COLUMNS = [definition["feature"] for definition in RULE_DEFINITIONS.values(
 
 # The development values above, kept by rule ID so the comparison table can
 # always report them next to the thresholds tuned on validation data.
+# The first tuning (2 Dec 2026), on santos alone; kept as a comparison row.
+SANTOS_ONLY_RULE_THRESHOLDS = {
+    "R-MANY-PORTS-5MIN": 10.0,
+    "R-DNS-VOLUME-HIGH": 1000.0,
+    "R-DNS-LARGE-QUERY": 500.0,
+}
+
 PROVISIONAL_RULE_THRESHOLDS = {
     "R-MANY-PORTS-5MIN": 20.0,
     "R-DNS-VOLUME-HIGH": 50.0,
@@ -184,23 +194,42 @@ def get_rule_summary(df: pd.DataFrame, thresholds=None) -> dict:
 RULE_THRESHOLD_GRID = {
     "R-MANY-PORTS-5MIN": [3, 5, 10, 15, 20, 30, 50, 75, 100, 150, 200],
     "R-DNS-VOLUME-HIGH": [5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 1000],
-    "R-DNS-LARGE-QUERY": [100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000],
+    "R-DNS-LARGE-QUERY": [100, 150, 200, 250, 300, 350, 400, 450, 500, 750, 1000, 1500, 2000],
 }
 
 
-def tune_rule_thresholds(validation: pd.DataFrame, grid=None):
-    """M-2/M-3: choose the rule thresholds on validation data only.
+def _metrics(y_true: np.ndarray, predicted: np.ndarray) -> dict:
+    """Same quantities as evaluation.evaluate_predictions(), computed with numpy (fast)."""
+    tp = int(np.sum(predicted & y_true))
+    fp = int(np.sum(predicted & ~y_true))
+    fn = int(np.sum(~predicted & y_true))
+    tn = int(len(y_true) - tp - fp - fn)
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return {"precision": precision, "recall": recall, "f1": f1,
+            "false_positive_rate": fp / (fp + tn) if fp + tn else 0.0,
+            "accuracy": (tp + tn) / len(y_true), "tn": tn, "fp": fp, "fn": fn, "tp": tp}
+
+
+def tune_rule_thresholds(validation: pd.DataFrame, grid=None, by_network: bool = False):
+    """M-2/M-3: choose the rule thresholds on non-test data only.
 
     Every combination in the grid is scored as a rules-only detector (alert when
-    any rule fires) against the validation labels. The best combination has the
-    highest F1, then the highest precision, then the highest (most conservative)
-    thresholds. Returns (thresholds by rule ID, table of every combination).
-    The test partition is never read.
+    any rule fires) against the labels. The best combination has the highest F1,
+    then the highest precision, then the highest (most conservative) thresholds.
+
+    by_network=False scores the rows pooled (the original single-network tuning).
+    by_network=True scores each network separately and ranks by the MEAN F1 and
+    mean precision over the networks, so one network cannot set the thresholds
+    (2 Dec 2026: tuned on santos alone, the DNS size rule landed above the
+    exfiltration size of the other networks). The table then also has per-network F1.
+
+    Returns (thresholds by rule ID, table of every combination). The test networks
+    must not be passed in; nothing here reads them.
     """
 
     from itertools import product
-
-    from sentinelai.detection.evaluation import evaluate_predictions
 
     grid = grid or RULE_THRESHOLD_GRID
     rule_ids = list(RULE_DEFINITIONS)
@@ -211,7 +240,10 @@ def tune_rule_thresholds(validation: pd.DataFrame, grid=None):
     if "label" not in validation.columns:
         raise ValueError("Validation data must contain the 'label' column.")
 
-    y_true = validation["label"].astype(int).to_numpy()
+    if by_network and "network" not in validation.columns:
+        raise ValueError("by_network tuning needs the 'network' column.")
+
+    y_true = validation["label"].astype(int).to_numpy().astype(bool)
     values = {
         rule_id: pd.to_numeric(
             validation[RULE_DEFINITIONS[rule_id]["feature"]], errors="coerce"
@@ -222,14 +254,25 @@ def tune_rule_thresholds(validation: pd.DataFrame, grid=None):
         rule_id: {t: values[rule_id] >= t for t in grid[rule_id]}
         for rule_id in rule_ids
     }
+    groups = (
+        {n: (validation["network"].astype(str) == n).to_numpy()
+         for n in sorted(validation["network"].astype(str).unique())}
+        if by_network else {}
+    )
 
     rows = []
     for combo in product(*(grid[rule_id] for rule_id in rule_ids)):
         predicted = np.zeros(len(validation), dtype=bool)
         for rule_id, threshold in zip(rule_ids, combo):
             predicted |= fires[rule_id][threshold]
-        metrics = evaluate_predictions(y_true, predicted.astype(int))
-        rows.append({**dict(zip(rule_ids, combo)), **metrics})
+        row = {**dict(zip(rule_ids, combo)), **_metrics(y_true, predicted)}
+        if by_network:
+            per = {n: _metrics(y_true[m], predicted[m]) for n, m in groups.items()}
+            row["pooled_f1"] = row["f1"]
+            row["f1"] = float(np.mean([v["f1"] for v in per.values()]))
+            row["precision"] = float(np.mean([v["precision"] for v in per.values()]))
+            row.update({f"f1_{n}": v["f1"] for n, v in per.items()})
+        rows.append(row)
 
     table = pd.DataFrame(rows).sort_values(
         ["f1", "precision", *rule_ids], ascending=False

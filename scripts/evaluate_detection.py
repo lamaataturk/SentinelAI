@@ -99,7 +99,7 @@ def main(argv=None):
     # Cross-check with the pipeline's comparison table (same models, same rows).
     m6 = pd.read_csv(args.models / "m6_three_way_comparison.csv").set_index("approach")
     checks = {"RF no IP (deployed)": "RF-only (no IP inputs)", "RF with IP": "RF-only (with IP inputs)",
-              "Rules-only (tuned)": "Rules-only (tuned on validation)"}
+              "Rules-only (tuned)": "Rules-only (tuned on the non-test networks)"}
     totals = confusion[confusion["network"] == "ALL TEST"].set_index("approach")
     for ours, theirs in checks.items():
         same = all(int(totals.loc[ours, k]) == int(m6.loc[theirs, k]) for k in ("tn", "fp", "fn", "tp"))

@@ -17,23 +17,23 @@ Checked on 2 Dec 2026 against the newest SentinelAI deck available, `SentinelAI_
 | 16 Tools and plan | Phases 1–6 | Matches | Optional: mark phases done. |
 | 17 How we will test it | Comparison table "to be measured" | **Outdated** | Replace with the table below and one confusion matrix. |
 | 18 Risks | "keep trees small" | **Contradicts**: the deployed forest has `max_depth=None` (leaves of ≥ 3 flows, 50 trees); depth 16 was not better on validation | "Split by network; tune on validation only; test once; leave-one-network-out check". |
-| 19 Conclusion | "No accuracy or F1 results yet" | **Outdated** | "RF (no IP) F1 0.854 on five unseen networks; hybrid OR 0.749; tuned rules 0.644. Combining did not help F1, and we say so." |
+| 19 Conclusion | "No accuracy or F1 results yet" | **Outdated** | "RF (no IP) F1 0.854 on five unseen networks; tuned rules 0.645; hybrid OR 0.698, hybrid AND 0.805. Combining did not help F1, and we say so." |
 
 ## Slide 17: table to use
 Test set: 5 unseen networks, 2,345,550 flows, 365,810 attacks. Source: `docs/specs/2_detection_agent.md` (`outputs/m6_three_way_comparison.csv`).
 
 | Metric | Rules-only (tuned) | RF-only (no IP, deployed) | Hybrid OR | Hybrid AND | RF with IP (comparison) |
 |---|---:|---:|---:|---:|---:|
-| Precision | 0.613 | 0.796 | 0.625 | 0.865 | 0.890 |
-| Recall | 0.677 | 0.922 | 0.933 | 0.666 | 0.836 |
-| F1 | 0.644 | 0.854 | 0.749 | 0.753 | 0.862 |
-| False-positive rate | 0.079 | 0.044 | 0.103 | 0.019 | 0.019 |
+| Precision | 0.545 | 0.796 | 0.558 | 0.834 | 0.890 |
+| Recall | 0.789 | 0.922 | 0.934 | 0.777 | 0.836 |
+| F1 | 0.645 | 0.854 | 0.698 | 0.805 | 0.862 |
+| False-positive rate | 0.122 | 0.044 | 0.137 | 0.029 | 0.019 |
 
 Confusion matrix, RF-only (no IP): TP 337,422 · FP 86,639 · FN 28,388 · TN 1,893,101. Rules with the original thresholds: F1 0.437 (FPR 0.451).
 
 Points to say with it (all measured):
-* Tuning the rules on validation raised their F1 from 0.44 to 0.64.
-* The hybrid did not beat the Random Forest on F1; it adds about 118,000 rule false positives.
+* Tuning the rules on the non-test networks (never the test networks) raised their F1 from 0.44 to 0.645. Rules = 10+ ports, 1000+ DNS flows or 450+ bytes average DNS size per 5 minutes.
+* The hybrid did not beat the Random Forest on F1: OR adds about 184,000 rule false positives; AND cuts false positives but loses recall.
 * 99.5% of the RF false positives are flows labelled "benign DNS" that look like the DNS exfiltration and mostly go to the exfiltrating host (likely other legs of the same tunnel; interpretation, metrics unchanged).
 * Weak spots: password cracking (recall 0.03), dirb (0.35), wpscan (0.45).
 * IP inputs: F1 about equal on unseen networks (0.862 vs 0.854); with IP, higher precision but only 73% of the exfiltration found (99.5% without). A leave-one-network-out check on the non-test networks was inconclusive, so IPs stay context only.

@@ -33,6 +33,7 @@ from sentinelai.detection.training import (
 )
 from sentinelai.detection.rules import (
     PROVISIONAL_RULE_THRESHOLDS,
+    SANTOS_ONLY_RULE_THRESHOLDS,
     apply_rules,
     tune_rule_thresholds,
 )
@@ -120,9 +121,14 @@ def main():
         result = function(*args, **kwargs)
         return result, time.perf_counter() - started
 
-    # M2/M3: Tune the rule thresholds on the validation networks only.
+    # M2/M3: Tune the rule thresholds on the non-test networks (train and
+    # validation), scoring each network separately and ranking by the mean F1.
+    # Rules learn nothing from data, so the training networks are fair to use; the
+    # test networks are never read. (Tuned on santos alone, the DNS size threshold
+    # landed above the exfiltration size of the other networks.)
+    non_test = pd.concat([split.train, split.validation], ignore_index=True)
     (rule_thresholds, rule_tuning), rule_tuning_seconds = timed(
-        tune_rule_thresholds, split.validation
+        tune_rule_thresholds, non_test, by_network=True
     )
 
     rule_tuning.to_csv(
@@ -133,10 +139,11 @@ def main():
     (output_dir / "m3_rule_thresholds.json").write_text(
         json.dumps(
             {
-                "tuned_on": "validation",
-                "validation_networks": sorted(
-                    split.validation["network"].astype(str).unique()
+                "tuned_on": "train and validation networks, mean F1 per network",
+                "tuning_networks": sorted(
+                    non_test["network"].astype(str).unique()
                 ),
+                "santos_only": SANTOS_ONLY_RULE_THRESHOLDS,
                 "provisional": PROVISIONAL_RULE_THRESHOLDS,
                 "tuned": rule_thresholds,
                 "validation_metrics_tuned": {
@@ -148,7 +155,7 @@ def main():
         )
     )
 
-    print(f"Rule thresholds tuned on validation: {rule_thresholds}")
+    print(f"Rule thresholds tuned on the non-test networks: {rule_thresholds}")
 
     # M2: Apply the explainable detection rules (tuned thresholds).
     hits = apply_rules(df, rule_thresholds)
@@ -211,6 +218,9 @@ def main():
     (provisional_metrics, _, _), provisional_seconds = timed(
         evaluate_rules_baseline, split, PROVISIONAL_RULE_THRESHOLDS
     )
+    (santos_only_metrics, _, _), santos_only_seconds = timed(
+        evaluate_rules_baseline, split, SANTOS_ONLY_RULE_THRESHOLDS
+    )
     (rules_metrics, test_hits, rules_pred), rules_seconds = timed(
         evaluate_rules_baseline, split, rule_thresholds
     )
@@ -233,7 +243,10 @@ def main():
         {"approach": "Rules-only (provisional thresholds)",
          "settings": json.dumps(PROVISIONAL_RULE_THRESHOLDS),
          "test_seconds": provisional_seconds, **provisional_metrics},
-        {"approach": "Rules-only (tuned on validation)",
+        {"approach": "Rules-only (tuned on santos only, superseded)",
+         "settings": json.dumps(SANTOS_ONLY_RULE_THRESHOLDS),
+         "test_seconds": santos_only_seconds, **santos_only_metrics},
+        {"approach": "Rules-only (tuned on the non-test networks)",
          "settings": json.dumps(rule_thresholds),
          "tuning_seconds": rule_tuning_seconds,
          "test_seconds": rules_seconds, **rules_metrics},

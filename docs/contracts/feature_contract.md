@@ -52,6 +52,8 @@ The team decided on 23 Nov 2026 that IP addresses stay in the data. That decisio
    * With IP inputs the model finds 73% of the labelled DNS exfiltration on the test networks; without, 99.5%.
    * Every AIT network has its own addresses (the attacker is `172.19.131.174` in russellmitchell, `172.17.130.196` in fox, and so on), so an address integer identifies a network, not a behaviour.
 
+**Status: final for this project** (Reem, 2 Dec 2026). The team is informed through `docs/project_status.md`; reopening it would need new validation-only evidence (for example a second validation network), not the test numbers above.
+
 ### Where IPs are used (all as context, never as predictive input)
 
 | Use | Code | Role |
