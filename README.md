@@ -45,7 +45,9 @@ python -m pytest
 ```
 python scripts/make_fixtures.py      # rebuild the example data
 python scripts/check_contracts.py    # check data and messages against the contracts
-python scripts/build_features.py --data-dir data/raw/ait --networks fox   # H-5: AIT zips -> data/processed/
+python scripts/build_features.py --data-dir data/raw/ait/downloads --networks all   # H-5: AIT zips -> data/processed/
+python scripts/run_malak_pipeline.py --data data/processed --train-networks russellmitchell,shaw --validation-networks santos --test-networks fox,harrison,wardbeck,wheeler,wilson   # M-1..M-6 (slide 17)
+python scripts/run_live_pipeline.py --features data/processed/features_fox.csv.gz --model outputs/malak_random_forest.joblib   # ALL-3 live run
 ```
 
 | Task | Where |
@@ -83,15 +85,15 @@ python scripts/build_features.py --data-dir data/raw/ait --networks fox   # H-5:
 
 | Agent | Owner | Writes | Where | Status in this repo |
 |---|---|---|---|---|
-| Detection | Malak | `Alert` | `sentinelai/detection/` | Not merged into `main` yet; fixtures stand in |
-| Investigation | Reem | `IncidentUpdate` | `sentinelai/investigation/` | Merged (batch pipeline on AIT-ADS alerts; no `run(message, memory)` adapter yet) |
+| Detection | Malak | `Alert` | `sentinelai/detection/` | Merged; evaluated on the real AIT feature files (H-6 split), results in `docs/specs/2_detection_agent.md` |
+| Investigation | Reem | `IncidentUpdate` | `sentinelai/investigation/` | Merged; batch pipeline on AIT-ADS alerts and live adapter `InvestigationAgent.run(message, memory)` (`live.py`) |
 | Response | Omar | `Assessment` | `sentinelai/response/` | Merged, has `run(message, memory)` |
 | Reporting | Lama | report files | `sentinelai/reporting/` | Merged (L-4, L-5) |
 
 ATT&CK / Kill Chain knowledge base and mapper (Omar): `sentinelai/frameworks/`.
 
 ## Ground rules
-- **IP addresses are never dropped** from features, alerts or incidents.
+- **IP addresses are never dropped** from features, alerts or incidents. They are context (windows, linking, reports), **not model inputs** (`docs/contracts/feature_contract.md`).
 - Agents talk only through shared memory, using the four message types.
 - No agent reads `label`/`label_raw` at runtime.
 - All recommendations are advice only (`requires_human_approval = true`).
@@ -232,15 +234,12 @@ python scripts/run_platform.py --mode live
 
 `tests/test_platform_integration.py` already runs the real Response Agent and Reporting Agent through the orchestrator on fixture incidents and serves the result through the API in live mode.
 
-Still needed for full integration (outside L-6):
-* Detection Agent (Malak) merged into `main`, writing `Alert`s.
-* A `run(message, memory)` adapter for the Investigation Agent (it is a batch pipeline today), or a batch step that writes its `IncidentUpdate`s to the live database.
-* Real feature file (Habiba) for flow reference checks.
-* An end-to-end run on one AIT network (integration checklist, `docs/integration_checklist.md`).
+All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_live_pipeline.py --features data/processed/features_fox.csv.gz --model outputs/malak_random_forest.joblib`. Evidence for the seven checklist items: `docs/integration_checklist.md`.
 
 ## Known limitations
 
-* Fixture-only demo: the full five-agent pipeline has not been run end to end on real data.
+* The full pipeline has run end to end on one real AIT network (fox). There the real attack is rated Low: detector alerts alone give only weak technique support, and DNS exfiltration that is present from the start of the capture is filtered as routine by the Investigation Agent (`docs/integration_checklist.md`).
+* A report on a large real incident is complete and traceable but very long (one section per alert; 35 MB for the 52,214-alert fox incident).
 * Evidence validation covers the whole database, not one incident. Reference checks show that cited items exist; they do not show that an attack happened. Rule definitions and `raw_log:` references are not verified.
 * The generated Markdown is not re-checked against every source field.
 * The Reporting Agent prints the `review_status` stored in the Assessment (always `pending`, because agent messages are immutable); the current decision is in the dashboard / `/api/reviews`.
@@ -263,6 +262,7 @@ Still needed for full integration (outside L-6):
 | `test_platform_reviews.py` | 20 | L-6 reviews: approve, reject, persistence, history, duplicates, invalid input, outdated versions |
 | `test_platform_demo.py` | 14 | L-6 demo initialisation, no duplicates, demo/live separation, configuration, flow files |
 | `test_platform_integration.py` | 11 | Orchestrator + real Response/Reporting agents → API; every dashboard page via Streamlit AppTest against a running API |
+| `test_h7_end_to_end.py` | 12 | H-7: all four agents through the orchestrator (scenarios 1 and 2 with their agreed severities, Detection Agent → report, restart, batches, invalid/missing input, real AIT data when `data/processed/` exists) |
 | others | rest | Data pipeline, detection, investigation, frameworks and Response Agent (teammates) |
 
 ## Folders

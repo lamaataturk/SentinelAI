@@ -30,8 +30,8 @@ FIX = ROOT / "fixtures"
 
 
 class PassThroughInvestigation:
-    """Stand-in: the Investigation Agent has no run(message, memory) adapter yet,
-    so the fixture IncidentUpdates are written directly."""
+    """Stand-in so this test serves the fixture IncidentUpdates unchanged. The real
+    Investigation Agent adapter is tested end to end in test_h7_end_to_end.py."""
 
     def run(self, message, memory):
         return None
