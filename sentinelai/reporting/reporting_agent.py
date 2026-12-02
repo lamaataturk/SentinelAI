@@ -61,9 +61,14 @@ class ReportingAgent:
 
         alerts = []
         missing_alerts = []
+        # One read of the stored Alerts instead of one query per alert ID
+        # (a real incident can hold tens of thousands of alerts).
+        stored_alerts = {
+            alert["message_id"]: alert for alert in memory.read("Alert")
+        }
 
         for alert_id in incident["alert_ids"]:
-            alert = memory.get(alert_id)
+            alert = stored_alerts.get(alert_id)
 
             if alert and alert["message_type"] == "Alert":
                 alerts.append(alert)

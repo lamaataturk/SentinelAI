@@ -33,26 +33,43 @@ def alert_message(r: dict) -> dict:
 
 
 def incident_updates(a: pd.DataFrame, g: pd.DataFrame, links: pd.DataFrame, inc: pd.DataFrame,
-                     network: str, external_sources=()) -> list[dict]:
-    """One IncidentUpdate per non-routine incident, in time order."""
+                     network: str, external_sources=(), alert_messages=None,
+                     reviewed_observations=()) -> list[dict]:
+    """One IncidentUpdate per non-routine incident, in time order.
+
+    alert_messages: optional {alert_id: original Alert message}. When given, the O-3
+        mapper reads the original messages, so Detection Agent alerts keep their
+        rule_hits, rf_score and flow: evidence (ALL-3). Without it every row is rebuilt
+        as an IDS alert with alert_message(), as in the batch AIT-ADS runs.
+    reviewed_observations: optional EvidenceObservations from analyst review or host
+        telemetry (e.g. "alternative_exfiltration_verified"). Each goes to the incident
+        that holds its alert. IDS signatures alone never produce these.
+    """
     if not knowledge.MAPPER_AVAILABLE:
         raise RuntimeError("Omar's O-3 mapper (sentinelai/frameworks/mapper.py) is not in the repo yet")
+    alert_messages = alert_messages or {}
+    reviewed_by_alert = {}
+    for obs in reviewed_observations:
+        reviewed_by_alert.setdefault(obs.alert_id, []).append(obs)
     msgs = []
     by_inc = dict(tuple(a.groupby("incident_id")))
     groups_by_inc = dict(tuple(g.groupby("incident_id")))
     links_by_inc = dict(tuple(links.groupby("incident_id")))
     for n, r in enumerate(inc[~inc["routine"]].sort_values("first_ts").itertuples(index=False), start=1):
         sub = by_inc[r.incident_id].sort_values("ts", kind="stable")
-        mapping = knowledge.map_alerts([alert_message(x) for x in sub.to_dict("records")],
+        rows = sub.to_dict("records")
+        reviewed = [o for x in rows for o in reviewed_by_alert.get(x["alert_id"], ())]
+        mapping = knowledge.map_alerts([alert_messages.get(x["alert_id"]) or alert_message(x) for x in rows],
                                        external_sources=external_sources,
-                                       observations=knowledge.observations_for(sub))
+                                       observations=knowledge.observations_for(sub) + reviewed)
         lr = links_by_inc[r.incident_id].to_dict("records") if r.incident_id in links_by_inc else []
         ips = sorted({ip for col in ("host_ip", "src_ip", "dst_ip") if col in sub for ip in sub[col].dropna()})
         notes = []
         if not mapping["candidate_techniques"]:
             notes.append("No ATT&CK technique supported by the available evidence.")
         elif all(t["support"] == "weak" for t in mapping["candidate_techniques"]):
-            notes.append("All techniques are weak: IDS signatures alone, no reviewed host evidence.")
+            notes.append("All techniques are weak: alert evidence alone (IDS signatures or detector "
+                         "rule hits), no reviewed host evidence.")
         if not mapping["stage_hypotheses"]:
             notes.append("No Kill Chain stage hypothesis (needs two independent alert types per step).")
         if any(l["order"] == "out_of_order" for l in lr):

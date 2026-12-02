@@ -57,9 +57,21 @@ STAGE_NO = {stage: i for i, stage in enumerate(KILL_CHAIN_STAGES, start=1)}
 POSSIBLE_STAGE = {r["technique_id"]: [h["stage"] for h in r["stage_hypotheses"]] for r in O1_RULES}
 
 
+# Detection Agent alerts (ALL-3) get the alert type "Detection Agent: <rule> + <rule>"
+# (or "Detection Agent: Random Forest" when no rule fired). Their possible stage comes
+# from the same O-1 table, through the detection rule IDs O-1 lists per technique.
+DETECTION_SIGNATURE_PREFIX = "Detection Agent: "
+DETECTION_RULE_TECHNIQUE = {rule_id: r["technique_id"] for r in O1_RULES
+                            for rule_id in r.get("detection_rule_ids", [])}
+
+
 def signature_stage(signature) -> int | None:
     """Kill Chain position (1-7) a signature may point to, from O-1; None if unknown."""
-    stages = POSSIBLE_STAGE.get(KIND_TECHNIQUE.get(OBSERVATION_RULES.get(signature)), [])
+    if isinstance(signature, str) and signature.startswith(DETECTION_SIGNATURE_PREFIX):
+        rule_ids = signature[len(DETECTION_SIGNATURE_PREFIX):].split(" + ")
+        stages = [s for rid in rule_ids for s in POSSIBLE_STAGE.get(DETECTION_RULE_TECHNIQUE.get(rid), [])]
+    else:
+        stages = POSSIBLE_STAGE.get(KIND_TECHNIQUE.get(OBSERVATION_RULES.get(signature)), [])
     return min(STAGE_NO[s] for s in stages) if stages else None
 
 

@@ -39,5 +39,21 @@ Incident confidence: **low** = one alert group (or routine), **medium** = has a 
 - Final test: 100% of attack alerts kept, 1.4% of normal-time alerts kept, 99.9% of the attack in one incident, purity 0.998, 0 contract problems.
 - Mapping agreement on the demo scenarios (small set, not a general accuracy claim): scenario 1 and 2 meet all their written predictions.
 
+## Live mode (ALL-3): `InvestigationAgent.run(message, memory)`
+`sentinelai/investigation/live.py` is the orchestrator adapter. The correlation rules above are unchanged; the adapter feeds them from shared memory.
+
+| Step | What happens |
+|---|---|
+| Input | One `Alert` from the orchestrator. Non-Alert or contract-invalid messages raise `ValueError` (the orchestrator logs them and retries). |
+| Table | `alerts_frame()` turns every stored Alert of that network into the correlation table. Detection Agent alerts (`rf` / `rules` / `hybrid`): machine = flow `src_ip`, alert type = `Detection Agent: <rule IDs>` or `Detection Agent: Random Forest`, `src_ip`/`dst_ip` kept. IDS alerts (`ait_ids_loader`): read back exactly as `alert_message()` wrote them. |
+| Stage order | Detection alert types get their Kill Chain position from the same O-1 table (`detection_rule_ids`): `R-MANY-PORTS-5MIN` → reconnaissance, `R-DNS-*` → actions on objectives. Rules 4 and 5 therefore also work on detector alerts. |
+| Mapping | The O-3 mapper receives the **original** Alert messages (`incident_updates(..., alert_messages=...)`), so detector `rule_hits`, `rf_score` and `flow:` references reach it. Rebuilding them as IDS alerts (the batch path) would drop that evidence. |
+| Reviewed evidence | `reviewed_observations` / `add_reviewed_observations()` take analyst-reviewed `EvidenceObservation`s (e.g. `alternative_exfiltration_verified`). IDS signatures and detector hits alone never produce them. |
+| Output | Incident ID `inc-<network>-<12 hex of SHA-256 of the earliest alert ID>`. A new `IncidentUpdate` is written only when an incident is new or its content changed (`version + 1`, message ID `incupd-<network>-<hex>-v<version>`). An incident that disappears on re-investigation (e.g. merged by Rule 5) gets a final `closed` version naming where its alerts went. |
+| Idempotence | Re-running on the same alerts writes nothing, so a restarted orchestrator never duplicates messages. Within one orchestrator pass the network is investigated once; later Alerts of the same pass are skipped as already included. |
+
+Real-data run: `python scripts/run_live_pipeline.py --features data/processed/features_fox.csv.gz --model outputs/malak_random_forest.joblib` (results in `docs/integration_checklist.md`).
+
 ## Tests
+`tests/test_h7_end_to_end.py` runs this adapter with the real Detection, Response and Reporting agents (H-7).
 `tests/test_r1_loader.py`, `test_r3_correlation.py`, `test_r4_scenarios.py`, `test_r5_incident_updates.py`: loader keeps answers out; repeats within 60 s merge, longer gaps split, endless streams capped; routine type filtered, spike kept; same host close → linked strong; different hosts close → separate; gap > 45 min → separate; 10-min gap → weak; shared attacker IP links two hosts; wrong order → kept but weak; long-gap join only to a later stage with a shared host/IP within 24 h; messages follow the contract; both demo scenarios.

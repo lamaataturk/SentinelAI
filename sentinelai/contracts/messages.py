@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections import Counter
 from datetime import datetime
 
 SCHEMA_VERSION = "1.0"
@@ -234,7 +235,8 @@ def validate_bundle(messages: list[dict], flow_ids: set[str] | None = None) -> l
     for m in messages:
         errors += validate_message(m)
     ids = [m.get("message_id") for m in messages]
-    dupes = {i for i in ids if ids.count(i) > 1}
+    counts = Counter(ids)          # linear; ids.count() per id was quadratic (minutes at 100k messages)
+    dupes = {i for i, n in counts.items() if n > 1}
     if dupes:
         errors.append(f"duplicate message ids: {sorted(dupes)}")
 

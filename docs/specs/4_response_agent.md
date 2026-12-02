@@ -31,6 +31,25 @@ The first applicable row decides severity.
 
 A technique or stage contributes support when it cites an incident alert, a flow, or a raw log. A stage counts toward a linked group when it cites an alert in that group. Groups are the connected components of `link_reasons` among the incident's own alert IDs. At least two distinct cited alerts must support the group, and each stage counts once. Weak links can connect stages and are disclosed in the reasons. A strong stage in a separate component cannot raise the support of the linked group. Later stages are recorded as hypotheses.
 
+## Scenario 1 severity decision (2 Dec)
+
+Scenario 1's author wrote "High" for the web attack; the pipeline rated it Medium. Tracing the run:
+
+* Detection/IDS: the attack alerts are IDS signatures (Wazuh, Suricata, AMiner). An IDS alert name alone is only "suspected" evidence (`sentinelai/investigation/knowledge.py`).
+* Investigation: one incident holds the whole attack; all five techniques are **weak**; only Reconnaissance and Actions on Objectives have a stage hypothesis (each needs two independent alert types), both **weak**.
+* Response: no strong finding, so `SEV-MULTISTAGE-OBJECTIVE` (High) cannot apply; 2 weakly supported linked stages give `SEV-MULTISTAGE-WEAK` = Medium.
+
+**Decision: the policy stays as written.** The four quantities stay separate:
+
+| Quantity | Where it lives | Scenario 1 attack |
+|---|---|---|
+| Evidence confidence | technique/stage `support`, incident `confidence` | weak techniques; incident confidence medium |
+| Technique support | `candidate_techniques` | 5 weak, T1505.003 unmapped |
+| Attack severity (true) | scenario ground truth `expected_severity` | High |
+| Assessed severity / response priority | `Assessment.severity` | Medium on IDS evidence; High once reviewed |
+
+Making weak IDS anomalies (for example "High entropy in DNS domain", a common false-positive source) produce High would break the rule that severity follows evidence, and even a relaxed "three weak linked stages" rule would not fire here (only two stages are supported). Instead the path to High is evidence: when an analyst confirms the WordPress exploit (`public_app_exploit_verified` + reviewed Exploitation evidence) **and** the DNS exfiltration (`alternative_exfiltration_verified` + reviewed Actions on Objectives evidence), the Investigation Agent writes version 2 and the unchanged policy rates it High (`SEV-MULTISTAGE-OBJECTIVE`). One of the two alone stays Medium (`SEV-STRONG-EVIDENCE`). Scenario 2 stays Low for every incident. The expectations are recorded in `EXPECTED[...]["expected_assessment"]` (`sentinelai/investigation/scenarios.py`) and checked in `tests/test_h7_end_to_end.py`.
+
 ## Asset importance
 The default inventory covers the fixture network and sets `host:wordpress` to `high`. Supply an inventory as a mapping from network to asset keys (`host:<lowercase hostname>` or `ip:<address>`) and importance labels. Only an asset explicitly marked `critical` is eligible for the Critical rule. Its ID must be present among the incident entities.
 
