@@ -241,8 +241,8 @@ All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_l
 ## Known limitations
 
 * The full pipeline runs end to end on all 5 real test networks. Every real attack incident is rated Low: detector alerts alone give only weak technique support (`docs/integration_checklist.md`).
-* DNS exfiltration that runs from the start of a capture is recovered only where the size rule fires (fox, wardbeck); on harrison, wheeler and wilson 18.8% of alerted attack flows (mostly exfiltration) are still filtered as routine.
-* T1048 is not mapped from detector alerts under the agreed O-3 rule (`docs/frameworks/o3-mapper.md`).
+* DNS exfiltration that runs from the start of a capture is recovered on four of the five test networks; on harrison it is under the size rule (397 vs 450 bytes) and 23,104 attack alerts are filtered as routine (6.8% of alerted attack flows over all five).
+* T1048 from detector alerts is weak only, and also appears on large-but-benign DNS incidents (`docs/frameworks/o3-mapper.md`).
 * The Random Forest's decision threshold does not transfer across networks (leave-one-network-out: best 0.02–0.06 vs 0.40 tuned on santos).
 * Evidence validation covers the whole database, not one incident. Reference checks show that cited items exist; they do not show that an attack happened. Rule definitions and `raw_log:` references are not verified.
 * The generated Markdown is not re-checked against every source field.

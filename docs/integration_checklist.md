@@ -15,22 +15,25 @@ pytest
 | 4 | Real Response Agent writes Assessments | Omar → Lama | `incident_version` exists; all advice needs human approval | ☑ | 7 Assessments, each for an existing latest version; every recommendation has `requires_human_approval: true`. |
 | 5 | Real Reporting Agent + dashboard | Lama | Traceability test (L-5) passes on real data | ☑ | `EvidenceValidator` valid on all 5 databases, every flow reference checked. API in live mode serves the fox database. Large incidents get a grouped report plus a complete evidence export (fox main incident: 16 KB report, was 35 MB). |
 | 6 | End-to-end tests (H-7) | Habiba | Demo scenarios give the expected incidents and severity | ☑ | `tests/test_h7_end_to_end.py` (12 tests, all pass): scenario 1 = 2 incidents, attack Medium on IDS evidence, High on version 2 after reviewed evidence; scenario 2 = every incident Low; detector → report; restart without duplicates; batches; invalid/missing input; failing agent isolated; real AIT data. |
-| 7 | Run on one full AIT test network | Everyone | No crash; report for the main incident looks sensible | ☑ | All 5 test networks, 0 crashes, 0 contract errors. Fox main incident `inc-fox-77b7075fdda3`: 52,888 alerts on 18 Jan (the attack day), includes the attacker 172.17.130.196, 98.4% of its alerts are attack flows (evaluation only), rated Low (`SEV-LIMITED-EVIDENCE`, weak T1595). Report readable (grouped sections) with full evidence export. |
+| 7 | Run on one full AIT test network | Everyone | No crash; report for the main incident looks sensible | ☑ | All 5 test networks, 0 crashes, 0 contract errors. Fox main incident `inc-fox-77b7075fdda3`: 52,935 alerts on 18 Jan (the attack day), includes the attacker 172.17.130.196, 98.3% of its alerts are attack flows (evaluation only), weak T1595 and weak T1048, rated Low (`SEV-LIMITED-EVIDENCE`). Report readable (grouped sections) with full evidence export. |
 
-Command per network: `python scripts/run_live_pipeline.py --features data/processed/features_<network>.csv.gz --model outputs/malak_random_forest.joblib`. Accounting from `outputs/final_live/accounting.json` (re-run 2 Dec 2026 with the Rule 2 exception and the new reports).
+Command per network: `python scripts/run_live_pipeline.py --features data/processed/features_<network>.csv.gz --model outputs/malak_random_forest.joblib`. Accounting from `outputs/final_live/accounting.json` (final run 2 Dec 2026: rules tuned across the non-test networks, T1048 from one DNS rule, Rule 2 exception, grouped reports).
 
 | Network | Alerts | In exactly one incident | Routine | In two / unaccounted | Incidents (all Low) | Alerted attack flows in an incident | Attack alerts filtered as routine | Detection + orchestrator + main report (s) |
 |---|---:|---:|---:|---|---:|---:|---:|---|
-| fox | 106,044 | 94,841 | 11,203 | 0 / 0 | 37 | 66,009 of 66,722 (98.9%) | 713 | 23 + 30 + 37 |
-| harrison | 111,004 | 86,702 | 24,302 | 0 / 0 | 16 | 67,737 of 90,841 (74.6%) | 23,104 | 9 + 10 + 17 |
-| wardbeck | 69,468 | 57,820 | 11,648 | 0 / 0 | 32 | 19,055 of 19,550 (97.5%) | 495 | 6 + 7 + 8 |
-| wheeler | 155,079 | 114,840 | 40,239 | 0 / 0 | 41 | 90,574 of 109,276 (82.9%) | 18,702 | 32 + 40 + 37 |
-| wilson | 104,449 | 79,563 | 24,886 | 0 / 0 | 43 | 33,711 of 54,957 (61.3%) | 21,246 | 13 + 17 + 24 |
+| fox | 107,778 | 100,648 | 7,130 | 0 / 0 | 35 | 66,725 of 66,727 (99.997%) | 2 | 17 + 31 + 26 |
+| harrison | 114,202 | 89,900 | 24,302 | 0 / 0 | 15 | 68,007 of 91,111 (74.6%) | 23,104 | 12 + 11 + 17 |
+| wardbeck | 72,846 | 65,100 | 7,746 | 0 / 0 | 28 | 19,548 of 19,550 (99.99%) | 2 | 6 + 18 + 10 |
+| wheeler | 177,964 | 166,319 | 11,645 | 0 / 0 | 23 | 109,282 of 109,282 (100%) | 0 | 13 + 19 + 26 |
+| wilson | 139,669 | 137,452 | 2,217 | 0 / 0 | 32 | 54,871 of 54,968 (99.8%) | 97 | 10 + 16 + 19 |
+| **all five** | 612,459 | 559,419 | 53,040 | 0 / 0 | 133 | 318,433 of 341,638 (93.2%) | 23,205 (6.8%) | |
+
+Before the final tuning (rules tuned on santos alone, T1048 only from both DNS rules) 64,260 alerted attack flows (18.8%) were filtered as routine; now 23,205 (6.8%), almost all on harrison.
 
 ### What the real runs show (read before the demo)
 * **Every real attack incident is rated Low.** Detector alerts alone give only weak technique support (as IDS alerts do), the scan source cannot be declared "external" without network context, and no Kill Chain stage is supported. This is the agreed evidence-based policy, not a fault.
-* **DNS exfiltration that runs from the start of the capture is only partly recovered.** The Rule 2 exception keeps detector alerts that carry technique evidence (fox: 14,663 exfiltration alerts recovered, 98.9% of alerted attack flows now in incidents). On harrison, wheeler and wilson the exfiltration flows average 397, 481 and 471 bytes, under the tuned `R-DNS-LARGE-QUERY` threshold (500), so only the Random Forest flags them; RF-only alerts are still routine-filterable, and 64,260 alerted attack flows (18.8% over the five networks, nearly all exfiltration) are still filtered. Keeping all RF-only alerts would also keep thousands of benign ones (wheeler: 21,537). Open decision in `docs/project_status.md`.
-* **T1048 cannot be mapped from detector alerts** with the agreed O-3 rule (both DNS rules needed; the tuned volume rule stays quiet). Proposal and measured effect: `docs/frameworks/o3-mapper.md`.
+* **DNS exfiltration that runs from the start of the capture is recovered on four of five networks.** The Rule 2 exception keeps detector alerts that carry technique evidence, and the size rule (450 bytes, tuned across the three non-test networks) now covers the exfiltration on fox, wardbeck, wheeler and wilson (99.8–100% of alerted attack flows in incidents). **Harrison is the remaining gap:** its exfiltration averages 397 bytes, under 450, so only the Random Forest flags it and 23,104 of its attack alerts stay filtered as routine. Lowering the rule to reach harrison is not supported by the non-test networks: best mean F1 is 0.496 at 450, 0.494 at 400 and 0.476 at 350 (reaching a 397-byte average needs about 350), so the choice would come from harrison, i.e. from the test set. Keeping all RF-only alerts was rejected because it would also keep thousands of benign ones (wheeler: 21,537 in the earlier run).
+* **T1048 is now mapped from detector alerts (weak)**: one DNS rule on a DNS alert is enough (`dns_rule_match="any"`, `docs/frameworks/o3-mapper.md`). Every main attack incident names weak T1048 next to weak T1595. Cost: smaller incidents of large-but-benign DNS (mostly the hosts that carry the tunnel) also get weak T1048 (e.g. 30 of 35 fox incidents). All stay Low; weak means "possible".
 
 ## When something breaks
 1. Find the first message that fails `check_contracts.py`. The writer of that message type fixes it.
