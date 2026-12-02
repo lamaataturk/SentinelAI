@@ -54,8 +54,8 @@ def main(argv=None):
     ap.add_argument("--reports", choices=["main", "all"], default="main")
     ap.add_argument("--external-sources", default="",
                     help="comma-separated IPs known to be outside the network (mapper context)")
-    ap.add_argument("--dns-rule-match", choices=["all", "any"], default="all",
-                    help="T1048 from detector DNS rules: all (agreed) or any (proposal, docs/frameworks/o3-mapper.md)")
+    ap.add_argument("--dns-rule-match", choices=["all", "any"], default="any",
+                    help="T1048 from detector DNS rules: any (default) or all (original rule), docs/frameworks/o3-mapper.md")
     args = ap.parse_args(argv)
 
     args.out.mkdir(parents=True, exist_ok=True)

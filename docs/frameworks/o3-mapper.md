@@ -70,17 +70,15 @@ Use a suspected observation when the log supports the corresponding weak criteri
 
 A second, different alert type in the same incident that supports the same technique also counts as stage evidence. Supply it as the stage observation on the alert, citing the other alert's log. The Investigation Agent uses this rule. It supports at most a weak stage, so supply it only with a suspected technique observation. A strong stage needs reviewed evidence specific to the stage. The `stage_support_policy` in `technique_stage_mapping.json` states the same rule.
 
-## T1048 from detector DNS rules: verified behaviour and an open proposal (2 Dec 2026)
+## T1048 from detector DNS rules (decision of 2 Dec 2026)
 
-**Verified behaviour (default, unchanged):** a Detection Agent alert gives weak T1048 only when its destination port is 53 and it carries **both** rules O-1 lists for T1048 (`R-DNS-VOLUME-HIGH` and `R-DNS-LARGE-QUERY`). Strong support needs a reviewed `alternative_exfiltration_verified` observation; a stage needs independent reviewed stage evidence.
+**Decision (made by Reem, to be confirmed with Omar):** a Detection Agent alert on DNS traffic (destination port 53, TCP or UDP) gives **weak** T1048 when **any one** of the rules O-1 lists for T1048 fires (`R-DNS-VOLUME-HIGH`, `R-DNS-LARGE-QUERY`). This is the default (`dns_rule_match="any"`). The original rule, both DNS rules on the same alert, stays available as `dns_rule_match="all"`.
 
-**Why it matters on real data:** AIT's DNS exfiltration is low and slow (about 20 DNS flows per 5 minutes). After tuning on validation, `R-DNS-VOLUME-HIGH` fires at ≥ 1000 DNS flows per window and never fires on this traffic, so T1048 cannot be mapped from detector alerts. `R-DNS-LARGE-QUERY` (average DNS flow size ≥ 500 bytes) does fire on it.
-
-**Proposal (implemented, off by default, needs Omar's decision):** `map_alerts(..., dns_rule_match="any")` gives weak T1048 when any one of the listed DNS rules fires on DNS traffic. Support never becomes strong this way and no stage is added. It is reachable through `InvestigationAgent(dns_rule_match="any")` and `scripts/run_live_pipeline.py --dns-rule-match any`. O-1's own weak criterion ("outbound transfer indicators consistent with unauthorized data movement over an alternative channel") arguably covers the size rule alone; its stated limitation (size and volume cannot establish content or authorization) still applies.
-
-Measured on santos (validation) with the deployed model: with `"any"`, the incident holding the exfiltration path gets weak T1048, but so do 22 of 25 incidents, including incidents of a benign host with large DNS flows, because the size rule alone has low precision (0.295 on validation). Severity stays Low for all 25, so the proposal changes labels, not severity.
-
-Decision needed from Omar: keep `"all"`, adopt `"any"`, or replace the volume rule with a low-and-slow DNS rule (a Detection Agent change).
+**Why:**
+* AIT's DNS exfiltration is low and slow (about 20 DNS flows per 5 minutes). Tuned on the non-test networks, `R-DNS-VOLUME-HIGH` fires only at ≥ 1000 DNS flows per window and never fires on it. With "all", the detector route to T1048 could not be reached, so the system could never name the exfiltration it detects.
+* O-1's weak criterion ("outbound transfer indicators consistent with unauthorized data movement over an alternative channel") is met by large DNS flows alone. Its stated limitation (size and volume cannot establish content or authorization) is why the support stays **weak**.
+* What does not change: support from detector rules is never strong (strong needs a reviewed `alternative_exfiltration_verified` observation), no Kill Chain stage is added from rules alone, and severity is unaffected (single weak techniques stay Low under O-4).
+* Known cost (measured on santos, validation): large-but-benign DNS hosts also get weak T1048 (22 of 25 incidents there). Weak means "possible"; the report says so.
 
 ## Performance
 `_map_scans` decides strong T1595 by looking for two scans from the same external source to different targets with disjoint flow evidence. It used to compare every pair (quadratic: about 1.25 billion pairs for the 50,000 scan alerts of the fox attack). It now selects the scans that belong to at least one such pair in linear time; the result is identical (`test_strong_scan_selection_equals_the_pairwise_definition`, 300 randomized cases) and 20,000 scans map in seconds.

@@ -198,13 +198,17 @@ def _scans_in_a_qualifying_pair(scans):
 
 
 # How the detector rules O-1 lists for T1048 combine on one alert:
-#   "all" (O-1/O-3 as agreed): every listed DNS rule must fire -> weak T1048.
-#   "any" (PROPOSAL, off by default, needs Omar's decision): one listed DNS rule
-#         is enough for weak T1048. Support never becomes strong this way.
+#   "any" (default since 2 Dec 2026): one listed DNS rule on DNS traffic gives weak
+#         T1048. Decided by Reem (to be confirmed with Omar): AIT's exfiltration is
+#         low and slow, the tuned volume rule never fires on it, so with "all" the
+#         detector route to T1048 was unreachable. O-1's weak criterion ("outbound
+#         transfer indicators consistent with ...") covers the size rule alone.
+#   "all" (the original O-3 rule): every listed DNS rule must fire.
+# Support is never strong from detector rules; that needs reviewed evidence.
 DNS_RULE_MATCHES = ("all", "any")
 
 
-def _map_observations(alert, observed, rules, techniques, stages, scan_source, dns_rule_match="all"):
+def _map_observations(alert, observed, rules, techniques, stages, scan_source, dns_rule_match="any"):
     for technique, (weak_kind, strong_kind, stage_kind, stage) in _OBSERVATION_RULES.items():
         # Scan observations follow the source rules of _map_scans: an authorized
         # source is omitted, and a known source that is not declared external
@@ -242,13 +246,13 @@ def map_alerts(
     external_sources: Iterable[str] = (),
     authorized_scan_sources: Iterable[str] = (),
     observations: Iterable[EvidenceObservation] = (),
-    dns_rule_match: str = "all",
+    dns_rule_match: str = "any",
 ) -> dict[str, list[dict]]:
     """Return the two mapping fields for one IncidentUpdate.
 
     Source roles and reviewed observations are supplied by the investigation
     caller for this incident's network. See docs/frameworks/o3-mapper.md.
-    dns_rule_match: see DNS_RULE_MATCHES ("all" is the agreed behaviour).
+    dns_rule_match: see DNS_RULE_MATCHES ("any" is the default).
     """
     if dns_rule_match not in DNS_RULE_MATCHES:
         raise ValueError(f"dns_rule_match must be one of {DNS_RULE_MATCHES}")

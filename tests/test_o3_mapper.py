@@ -96,15 +96,21 @@ class MapperTests(unittest.TestCase):
 
     def test_dns_rule_pair_requires_dns_transport_and_destination(self):
         alert, = self.select(7)
-        for changes in (
-            {"rule_hits": ["R-DNS-VOLUME-HIGH"]},
-            {"dst_port": 443},
-            {"protocol": 1},
-        ):
-            with self.subTest(changes=changes):
-                self.assertEqual(
-                    map_alerts([{**alert, **changes}])["candidate_techniques"], []
-                )
+        # DNS transport and a DNS destination are required in both modes.
+        for mode in ("any", "all"):
+            for changes in ({"dst_port": 443}, {"protocol": 1}):
+                with self.subTest(mode=mode, changes=changes):
+                    self.assertEqual(
+                        map_alerts([{**alert, **changes}], dns_rule_match=mode)["candidate_techniques"], []
+                    )
+        # The original "all" rule needs the pair of DNS rules ...
+        self.assertEqual(
+            map_alerts([{**alert, "rule_hits": ["R-DNS-VOLUME-HIGH"]}], dns_rule_match="all")["candidate_techniques"],
+            [],
+        )
+        # ... the default (2 Dec 2026) accepts one of them, as weak evidence only.
+        single = map_alerts([{**alert, "rule_hits": ["R-DNS-VOLUME-HIGH"]}])["candidate_techniques"]
+        self.assertEqual([(t["technique_id"], t["support"]) for t in single], [("T1048", "weak")])
 
     def test_stage_cannot_reuse_a_dns_alert_log(self):
         alert, = copy.deepcopy(self.select(7))
@@ -281,18 +287,18 @@ def _dns_alert(rule_hits, dst_port=53):
     }
 
 
-def test_t1048_needs_both_dns_rules_by_default():
+def test_t1048_original_all_rule_needs_both_dns_rules():
     from sentinelai.frameworks.mapper import map_alerts
-    size_only = map_alerts([_dns_alert(["R-DNS-LARGE-QUERY"])])
+    size_only = map_alerts([_dns_alert(["R-DNS-LARGE-QUERY"])], dns_rule_match="all")
     assert size_only["candidate_techniques"] == []
-    both = map_alerts([_dns_alert(["R-DNS-VOLUME-HIGH", "R-DNS-LARGE-QUERY"])])
+    both = map_alerts([_dns_alert(["R-DNS-VOLUME-HIGH", "R-DNS-LARGE-QUERY"])], dns_rule_match="all")
     assert [(t["technique_id"], t["support"]) for t in both["candidate_techniques"]] == [("T1048", "weak")]
 
 
-def test_t1048_any_rule_proposal_is_opt_in_weak_and_cites_the_rule_that_fired():
+def test_t1048_default_any_rule_is_weak_and_cites_the_rule_that_fired():
     import pytest
     from sentinelai.frameworks.mapper import map_alerts
-    result = map_alerts([_dns_alert(["R-DNS-LARGE-QUERY"])], dns_rule_match="any")
+    result = map_alerts([_dns_alert(["R-DNS-LARGE-QUERY"])])
     [technique] = result["candidate_techniques"]
     assert (technique["technique_id"], technique["support"]) == ("T1048", "weak")
     assert "rule:R-DNS-LARGE-QUERY" in technique["evidence_refs"]

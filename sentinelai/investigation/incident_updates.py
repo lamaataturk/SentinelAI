@@ -34,7 +34,7 @@ def alert_message(r: dict) -> dict:
 
 def incident_updates(a: pd.DataFrame, g: pd.DataFrame, links: pd.DataFrame, inc: pd.DataFrame,
                      network: str, external_sources=(), alert_messages=None,
-                     reviewed_observations=(), dns_rule_match="all") -> list[dict]:
+                     reviewed_observations=(), dns_rule_match="any") -> list[dict]:
     """One IncidentUpdate per non-routine incident, in time order.
 
     alert_messages: optional {alert_id: original Alert message}. When given, the O-3
@@ -44,8 +44,8 @@ def incident_updates(a: pd.DataFrame, g: pd.DataFrame, links: pd.DataFrame, inc:
     reviewed_observations: optional EvidenceObservations from analyst review or host
         telemetry (e.g. "alternative_exfiltration_verified"). Each goes to the incident
         that holds its alert. IDS signatures alone never produce these.
-    dns_rule_match: passed to the O-3 mapper; "all" is the agreed behaviour, "any" is
-        the T1048 proposal awaiting Omar's decision (docs/frameworks/o3-mapper.md).
+    dns_rule_match: passed to the O-3 mapper; "any" (default) or "all" (original rule),
+        see docs/frameworks/o3-mapper.md.
     """
     if not knowledge.MAPPER_AVAILABLE:
         raise RuntimeError("Omar's O-3 mapper (sentinelai/frameworks/mapper.py) is not in the repo yet")

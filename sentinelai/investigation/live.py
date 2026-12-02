@@ -107,11 +107,11 @@ class InvestigationAgent:
     reviewed_observations: EvidenceObservations from analyst review or host telemetry.
         Adding some later (add_reviewed_observations) makes the next run write a new
         incident version when they change what the mapper concludes.
-    dns_rule_match: "all" (agreed O-3 behaviour) or "any" (T1048 proposal, off by default).
+    dns_rule_match: "any" (default: one DNS rule gives weak T1048) or "all" (original O-3 rule).
     """
 
     def __init__(self, cfg: CorrelationConfig = CorrelationConfig(), *, external_sources=(),
-                 reviewed_observations: Iterable = (), dns_rule_match: str = "all"):
+                 reviewed_observations: Iterable = (), dns_rule_match: str = "any"):
         self.cfg = cfg
         self.dns_rule_match = dns_rule_match
         self._external = external_sources
