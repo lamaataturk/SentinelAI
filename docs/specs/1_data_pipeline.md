@@ -2,7 +2,7 @@
 
 **Owner:** Habiba · **Tasks:** H-1 to H-7 · **Slides:** 8–11
 
-> ALL-4 spec. Filled in with what was built for H-1 to H-6. H-7 (end-to-end tests) is still to do.
+> ALL-4 spec. H-1 to H-6 built; the full H-5 build of all 8 networks was first completed on 2 Dec 2026, after the santos fix below. H-7 end-to-end tests: `tests/test_h7_end_to_end.py`.
 
 ## Purpose
 Turn AIT Netflow records into the feature table in `docs/contracts/feature_contract.md`. The same code runs during training and when logs are replayed, so the model always sees data in the same format.
@@ -33,13 +33,30 @@ Turn AIT Netflow records into the feature table in `docs/contracts/feature_contr
 | fox | 351,908 | 71,173 | test |
 | harrison | 437,659 | 100,352 | test |
 | russellmitchell | 377,704 | 171,028 | train |
-| santos | 288,547 | 18,785 | validation |
+| santos | 288,547 (10 invalid-time, left out → 288,537 in the table) | 18,785 | validation |
 | shaw | 453,541 (942 unlabeled, left out) | 63,255 | train |
 | wardbeck | 390,224 | 20,175 | test |
 | wheeler | 536,206 | 112,570 | test |
 | wilson | 629,553 | 61,540 | test |
 
-Counts from H-1 (`docs/data/h1_evidence/ait_network_attack_counts.csv`, run of 25 Nov 2026). Split from H-6: train 831,245 flows (234,283 attack), validation 288,547 (18,785), test 2,345,550 (365,810).
+Counts from H-1 (`docs/data/h1_evidence/ait_network_attack_counts.csv`, run of 25 Nov 2026). Split from H-6: train 830,303 labeled flows (234,283 attack), validation 288,537 (18,785), test 2,345,550 (365,810).
+
+## Invalid timestamps (found 2 Dec 2026)
+The first full build stopped on santos: `tcp_complete.csv` has 10 Tstat records whose `first` lies 1–3 days after `last` while `durat` is 0 (all labeled normal: 9 `proxy`, 1 `HTTPS`; client 172.21.129.224 or 172.21.128.119). The true time cannot be recovered, so `scripts/build_features.py` leaves them out before any window is computed and lists them in `invalid_time_<network>.csv`; the summary JSON counts them (`invalid_time_left_out`). The library default is still to refuse such rows (`read_network_zip(..., keep_bad_times=False)`). Test: `test_flows_ending_before_they_start_are_refused_or_marked`. No other network has such rows.
+
+## Build results (2 Dec 2026, all 8 networks, every no-future and contract check passed)
+`python scripts/build_features.py --data-dir data/raw/ait/downloads --networks all`. All 8 archives matched the official MD5s. `check_contracts.py --features` passes on every file.
+
+| Network | Rows in table | Normal | Suspicious | Left out |
+|---|---:|---:|---:|---|
+| fox | 351,908 | 280,735 | 71,173 | 0 |
+| harrison | 437,659 | 337,307 | 100,352 | 0 |
+| russellmitchell | 377,704 | 206,676 | 171,028 | 0 |
+| santos | 288,537 | 269,752 | 18,785 | 10 invalid time |
+| shaw | 452,599 | 389,344 | 63,255 | 942 unmapped label |
+| wardbeck | 390,224 | 370,049 | 20,175 | 0 |
+| wheeler | 536,206 | 423,636 | 112,570 | 0 |
+| wilson | 629,553 | 568,013 | 61,540 | 0 |
 
 ## Limits
 Simulated network. Password cracking and privilege escalation may not show in flows. IPs differ per network (see the IP decision in the feature contract).

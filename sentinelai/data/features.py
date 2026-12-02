@@ -60,8 +60,15 @@ def iso_utc(ms) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # 1. Raw Tstat rows -> one normalised flow table
 # ---------------------------------------------------------------------------
-def normalise_flows(raw: pd.DataFrame, source_file: str, network: str) -> pd.DataFrame:
-    """One raw Tstat file (clean column names, all values as text) -> normalised flows."""
+def normalise_flows(raw: pd.DataFrame, source_file: str, network: str,
+                    keep_bad_times: bool = False) -> pd.DataFrame:
+    """One raw Tstat file (clean column names, all values as text) -> normalised flows.
+
+    A flow that ends before it starts is an error by default. With keep_bad_times=True
+    such rows are kept and marked in a boolean "bad_time" column instead, so the caller
+    can leave them out and report them (santos/tcp_complete.csv has 10 such Tstat
+    records: durat = 0 but "first" lies 1-3 days after "last"; the true time is unknown).
+    """
     proto = protocol_from_filename(source_file)
     need = _TCP_COLS if proto == "TCP" else _UDP_COLS
     missing = [c for c in need if c not in raw.columns]
@@ -86,11 +93,12 @@ def normalise_flows(raw: pd.DataFrame, source_file: str, network: str) -> pd.Dat
         s_end = np.where(s_has, num["s_first_abs"] + num["s_durat"] * 1000.0, -np.inf)
         start = np.where(s_has, np.minimum(num["c_first_abs"], num["s_first_abs"]), num["c_first_abs"])
         end = np.maximum(c_end, s_end)
-    if np.any(end < start):
-        raise ValueError(f"{network}/{source_file}: {int(np.sum(end < start))} flows end before they start")
+    bad_time = end < start
+    if np.any(bad_time) and not keep_bad_times:
+        raise ValueError(f"{network}/{source_file}: {int(np.sum(bad_time))} flows end before they start")
 
     stem = Path(source_file).stem
-    return pd.DataFrame({
+    out = pd.DataFrame({
         "flow_id": [f"f-{network}-{stem}-{i:07d}" for i in range(n)],   # i = 0-based data row in the CSV
         "network": network,
         "source_file": Path(source_file).name,
@@ -104,10 +112,16 @@ def normalise_flows(raw: pd.DataFrame, source_file: str, network: str) -> pd.Dat
         "packets": (num["c_pkts_all"] + num["s_pkts_all"]).astype("int64"),
         "label_raw": raw["label"].astype(str).to_numpy(),
     })
+    if keep_bad_times:
+        out["bad_time"] = bad_time
+    return out
 
 
-def read_network_zip(zip_path: str | Path, network: str) -> pd.DataFrame:
-    """Stream the three CSVs out of one AIT archive (nothing extracted) -> normalised flows."""
+def read_network_zip(zip_path: str | Path, network: str, keep_bad_times: bool = False) -> pd.DataFrame:
+    """Stream the three CSVs out of one AIT archive (nothing extracted) -> normalised flows.
+
+    keep_bad_times: see normalise_flows(); adds the "bad_time" column.
+    """
     parts = []
     with zipfile.ZipFile(zip_path) as zf:
         for member in sorted(m for m in zf.namelist() if m.lower().endswith(".csv")):
@@ -122,7 +136,7 @@ def read_network_zip(zip_path: str | Path, network: str) -> pd.DataFrame:
                 raw = pd.read_csv(f, usecols=usecols, dtype=str, keep_default_na=False,
                                   na_filter=False, encoding="utf-8")
             raw.columns = [clean_column(c) for c in raw.columns]
-            parts.append(normalise_flows(raw, Path(member).name, network))
+            parts.append(normalise_flows(raw, Path(member).name, network, keep_bad_times))
     return pd.concat(parts, ignore_index=True)
 
 
