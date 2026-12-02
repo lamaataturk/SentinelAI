@@ -31,6 +31,8 @@ An incident with more than `detail_limit` alerts (default 50, `ReportingAgent(..
 
 Measured on the real fox main incident (52,888 alerts; database of 106,155 messages): report **16.4 KB** (was 35 MB with one section per alert), evidence export 13.6 MB, Reporting Agent run 37.2 s including evidence validation of the whole database, peak Python memory 371 MB (`tracemalloc`). Evidence validation alone: 3.9 s (was over 10 minutes before the linear duplicate check). Tests: `tests/test_reporting_scale.py` (20,000-alert incident; 100,000-message validation).
 
+**Format decision (Reem, 2 Dec 2026; for Lama to review as owner):** this is the report format for the project. It keeps L-4 (every statement cites an alert, flow or incident ID: the summary cites example alert IDs and the evidence export lists every alert with all its references) and L-5 (`EvidenceValidator` checks the whole database, and the export lets anyone trace any alert back to its flows). Small incidents are unchanged byte for byte, so existing report tests and examples still hold.
+
 ## Shared memory (SQLite)
 - Table `messages(message_id PK, message_type, created_at, producer, body JSON)`. `scripts/check_contracts.py --sqlite` reads this table.
 - Index `idx_messages_type` on `message_type`. Incident versions: `latest_incident(id)` reads all `IncidentUpdate`s of that incident and returns the highest `version`.
