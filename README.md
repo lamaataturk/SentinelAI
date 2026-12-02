@@ -48,6 +48,8 @@ python scripts/check_contracts.py    # check data and messages against the contr
 python scripts/build_features.py --data-dir data/raw/ait/downloads --networks all   # H-5: AIT zips -> data/processed/
 python scripts/run_malak_pipeline.py --data data/processed --train-networks russellmitchell,shaw --validation-networks santos --test-networks fox,harrison,wardbeck,wheeler,wilson   # M-1..M-6 (slide 17)
 python scripts/run_live_pipeline.py --features data/processed/features_fox.csv.gz --model outputs/malak_random_forest.joblib   # ALL-3 live run
+python scripts/evaluate_detection.py      # confusion matrices per test network, recall per attack type (saved models, no refit)
+python scripts/lono_model_selection.py   # validation-only model check, leave one non-test network out
 ```
 
 | Task | Where |
@@ -238,8 +240,10 @@ All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_l
 
 ## Known limitations
 
-* The full pipeline has run end to end on one real AIT network (fox). There the real attack is rated Low: detector alerts alone give only weak technique support, and DNS exfiltration that is present from the start of the capture is filtered as routine by the Investigation Agent (`docs/integration_checklist.md`).
-* A report on a large real incident is complete and traceable but very long (one section per alert; 35 MB for the 52,214-alert fox incident).
+* The full pipeline runs end to end on all 5 real test networks. Every real attack incident is rated Low: detector alerts alone give only weak technique support (`docs/integration_checklist.md`).
+* DNS exfiltration that runs from the start of a capture is recovered only where the size rule fires (fox, wardbeck); on harrison, wheeler and wilson 18.8% of alerted attack flows (mostly exfiltration) are still filtered as routine.
+* T1048 is not mapped from detector alerts under the agreed O-3 rule (`docs/frameworks/o3-mapper.md`).
+* The Random Forest's decision threshold does not transfer across networks (leave-one-network-out: best 0.02–0.06 vs 0.40 tuned on santos).
 * Evidence validation covers the whole database, not one incident. Reference checks show that cited items exist; they do not show that an attack happened. Rule definitions and `raw_log:` references are not verified.
 * The generated Markdown is not re-checked against every source field.
 * The Reporting Agent prints the `review_status` stored in the Assessment (always `pending`, because agent messages are immutable); the current decision is in the dashboard / `/api/reviews`.
@@ -262,7 +266,9 @@ All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_l
 | `test_platform_reviews.py` | 20 | L-6 reviews: approve, reject, persistence, history, duplicates, invalid input, outdated versions |
 | `test_platform_demo.py` | 14 | L-6 demo initialisation, no duplicates, demo/live separation, configuration, flow files |
 | `test_platform_integration.py` | 11 | Orchestrator + real Response/Reporting agents → API; every dashboard page via Streamlit AppTest against a running API |
-| `test_h7_end_to_end.py` | 12 | H-7: all four agents through the orchestrator (scenarios 1 and 2 with their agreed severities, Detection Agent → report, restart, batches, invalid/missing input, real AIT data when `data/processed/` exists) |
+| `test_h7_end_to_end.py` | 15 | H-7: all four agents through the orchestrator (scenarios 1 and 2 with their agreed severities, Detection Agent → report, restart, batches, invalid/missing input, real AIT data when `data/processed/` exists; severity transitions Low→Medium, Medium→High→Critical, no inflation by repeats) |
+| `test_r2_routine_baseline.py` | 15 | Rule 2: attacks from the first second, low-and-slow DNS exfiltration, normal DNS/IDS noise, warm-up, empty and incomplete captures, mixed traffic |
+| `test_reporting_scale.py` | 4 | Grouped report and complete evidence export for a 20,000-alert incident; 100,000-message evidence validation |
 | others | rest | Data pipeline, detection, investigation, frameworks and Response Agent (teammates) |
 
 ## Folders

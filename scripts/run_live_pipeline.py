@@ -25,6 +25,7 @@ import argparse
 import json
 import sys
 import time
+import tracemalloc
 from collections import Counter
 from pathlib import Path
 
@@ -53,6 +54,8 @@ def main(argv=None):
     ap.add_argument("--reports", choices=["main", "all"], default="main")
     ap.add_argument("--external-sources", default="",
                     help="comma-separated IPs known to be outside the network (mapper context)")
+    ap.add_argument("--dns-rule-match", choices=["all", "any"], default="all",
+                    help="T1048 from detector DNS rules: all (agreed) or any (proposal, docs/frameworks/o3-mapper.md)")
     args = ap.parse_args(argv)
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -75,7 +78,7 @@ def main(argv=None):
 
     external = [ip for ip in args.external_sources.split(",") if ip]
     reports_dir = args.out / "reports"
-    orchestrator = Orchestrator(memory, InvestigationAgent(external_sources=external), ResponseAgent(),
+    orchestrator = Orchestrator(memory, InvestigationAgent(external_sources=external, dns_rule_match=args.dns_rule_match), ResponseAgent(),
                                 ReportingAgent(reports_dir, flow_ids=flow_ids) if args.reports == "all" else None)
     t = time.perf_counter()
     result = orchestrator.run_once()
@@ -98,8 +101,11 @@ def main(argv=None):
         assessment = assessments[(main_incident["incident_id"], main_incident["version"])]
         request = next(r for r in memory.read("ReportRequest") if r["assessment_id"] == assessment["message_id"])
         t = time.perf_counter()
+        tracemalloc.start()
         report_paths.append(str(ReportingAgent(reports_dir, flow_ids=flow_ids).run(request, memory)))
         timing["reporting_s"] = round(time.perf_counter() - t, 1)
+        timing["reporting_peak_python_memory_mb"] = round(tracemalloc.get_traced_memory()[1] / 1e6, 1)
+        tracemalloc.stop()
     elif args.reports == "all":
         report_paths = sorted(str(p) for p in reports_dir.glob("*.md"))
 
@@ -116,7 +122,7 @@ def main(argv=None):
     attack_flows = int((labels == 1).sum())
     alerted_attack = [f for f in alerted_flows if labels[f] == 1]
     summary = {
-        "features": str(args.features), "networks": networks, "model": str(args.model), "database": str(db),
+        "features": str(args.features), "networks": networks, "dns_rule_match": args.dns_rule_match, "model": str(args.model), "database": str(db),
         "flows": len(table), "attack_flows": attack_flows,
         "alerts": len(alerts), "alerts_by_detector": dict(Counter(a["detector"] for a in alerts)),
         "alerted_attack_flows": len(alerted_attack),
@@ -147,6 +153,7 @@ def main(argv=None):
         "contract_and_reference_errors": bundle_errors[:20],
         "evidence_validation": {k: validation[k] for k in ("valid", "messages_checked", "flow_references_checked")},
         "reports": report_paths,
+        "report_files_bytes": {p.name: p.stat().st_size for p in sorted(reports_dir.glob("*"))} if reports_dir.exists() else {},
         "timing": timing,
     }
     flow_of_alert = {a["message_id"]: a["evidence_refs"][0][len("flow:"):] for a in alerts}

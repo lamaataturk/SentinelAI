@@ -435,3 +435,82 @@ def test_real_ait_flows_through_all_four_agents(tmp_path):
     assert attack_alerts <= {a for i in incidents for a in i["alert_ids"]}
     for incident in incidents:
         assert validate_message(incident) == []
+
+
+# ---------------------------------------------------------------- severity transitions (Phase 5)
+def _run_scenario(tmp_path, build, agent, name, **response):
+    _, _, messages = scenario_alerts(build)
+    memory = SharedMemory(str(tmp_path / f"{name}.db"))
+    memory.write_many(messages)
+    reports = tmp_path / f"{name}_reports"
+    orchestrator = Orchestrator(memory, agent, ResponseAgent(**response), ReportingAgent(reports))
+    assert orchestrator.run_once()["errors"] == []
+    return memory, orchestrator, messages, reports
+
+
+def test_scenario_2_low_is_evidence_driven_not_a_stuck_path(tmp_path):
+    # The admin's sudo incident is Low because its only technique is weak. Reviewed
+    # evidence that the sudo use was abuse makes the same incident Medium, so the
+    # Low results of scenario 2 are not a classification path that cannot move.
+    alerts, _ = build_scenario_2()
+    agent = InvestigationAgent()
+    memory, orchestrator, _, reports = _run_scenario(tmp_path, build_scenario_2, agent, "s2")
+    before = {i["incident_id"]: i for i in latest_by_incident(memory).values()}
+    sudo = alerts.loc[alerts["signature"] == "Wazuh: Successful sudo to ROOT executed.", "alert_id"].iloc[0]
+    update_incident = next(i for i in before.values() if sudo in i["alert_ids"])
+    assert current_assessment(memory, update_incident)["severity"] == "Low"
+
+    from sentinelai.frameworks.mapper import EvidenceObservation
+    agent.add_reviewed_observations([EvidenceObservation("sudo_abuse_verified", sudo, "raw_log:scenario2/review-auth-log")])
+    written = agent.investigate_network("scenario2", memory)
+    assert [(m["incident_id"], m["version"]) for m in written] == [(update_incident["incident_id"], 2)]
+    assert orchestrator.run_once()["errors"] == []
+    after = latest_by_incident(memory)[update_incident["incident_id"]]
+    assessment = current_assessment(memory, after)
+    assert (assessment["severity"], assessment["policy_rule_id"]) == ("Medium", "SEV-STRONG-EVIDENCE")
+    # The other three incidents are untouched and still Low; history is kept.
+    assert all(current_assessment(memory, i)["severity"] == "Low"
+               for k, i in latest_by_incident(memory).items() if k != update_incident["incident_id"])
+    assert current_assessment(memory, update_incident)["severity"] == "Low"
+    check_pipeline_consistency(memory, reports)
+
+
+def test_scenario_1_reaches_critical_only_with_confirmed_exploitation_of_a_critical_asset(tmp_path):
+    from sentinelai.response.response_agent import ExploitationConfirmation
+    alerts, _ = build_scenario_1()
+    reviewed = reviewed_evidence_scenario_1(alerts)
+    exploit_alert = reviewed[0].alert_id
+    agent = InvestigationAgent(external_sources=EXTERNAL_SOURCES, reviewed_observations=reviewed)
+    memory, _, _, _ = _run_scenario(tmp_path, build_scenario_1, agent, "s1crit")
+    attack = max(latest_by_incident(memory).values(), key=lambda i: len(i["alert_ids"]))
+    assert current_assessment(memory, attack)["severity"] == "High"      # reviewed, but no confirmation
+
+    confirmation = ExploitationConfirmation(exploit_alert, "host:webserver", "raw_log:scenario1/review-webshell-exec")
+    # Critical needs both the confirmation and an asset marked critical.
+    for asset_importance, expected in (("high", "High"), ("critical", "Critical")):
+        decision_memory = SharedMemory(str(tmp_path / f"crit-{asset_importance}.db"))
+        decision_memory.write_many(memory.read("Alert") + [attack])
+        agent_r = ResponseAgent(asset_inventory={"scenario1": {"host:webserver": asset_importance}},
+                                exploitation_confirmations={(attack["incident_id"], attack["version"]): [confirmation]})
+        assessment = agent_r.run(attack, decision_memory)
+        assert assessment["severity"] == expected, asset_importance
+
+
+def test_repeated_identical_alerts_do_not_inflate_severity(tmp_path):
+    alerts, truth, messages = scenario_alerts(build_scenario_1)
+    # Re-send every attack alert a second time (new IDs, same time, same content).
+    attack_ids = set(truth.loc[truth["gt_incident"].isin(["GT-1", "GT-2"]), "alert_id"])
+    copies = [dict(m, message_id=m["message_id"] + "-copy",
+                   evidence_refs=[r + "-copy" if r.startswith("raw_log:") else r for r in m["evidence_refs"]])
+              for m in messages if m["message_id"] in attack_ids]
+    once, twice = [], []
+    for label, batch, out in (("once", messages, once), ("twice", messages + copies, twice)):
+        memory = SharedMemory(str(tmp_path / f"{label}.db"))
+        memory.write_many(batch)
+        assert Orchestrator(memory, InvestigationAgent(external_sources=EXTERNAL_SOURCES), ResponseAgent(),
+                            None).run_once()["errors"] == []
+        for incident in latest_by_incident(memory).values():
+            a = current_assessment(memory, incident)
+            out.append((len(incident["alert_ids"]) > 1, a["severity"], a["policy_rule_id"],
+                        tuple(sorted((t["technique_id"], t["support"]) for t in incident["candidate_techniques"]))))
+    assert sorted(once) == sorted(twice)
