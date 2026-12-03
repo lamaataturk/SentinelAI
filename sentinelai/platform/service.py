@@ -22,7 +22,11 @@ from functools import cached_property
 from pathlib import Path
 from uuid import uuid4
 
+import pandas as pd
+
 from sentinelai.contracts.messages import KILL_CHAIN_STAGES, SCHEMA_VERSION, SEVERITIES
+from sentinelai.investigation.evidence_links import LinkConfig, link_alerts_to_findings, network_hubs
+from sentinelai.investigation.workflow import investigate_incident
 from sentinelai.platform.config import ROOT, Settings, load_flow_ids
 from sentinelai.platform.insights import Insights
 from sentinelai.platform.metadata import all_meta, message_count
@@ -484,6 +488,145 @@ class PlatformService:
             {"message_id": v["message_id"], "version": v["version"], "created_at": v["created_at"],
              "alert_count": len(v["alert_ids"]), "confidence": v["confidence"], "status": v["status"]}
             for v in versions]}
+
+    # ------------------------------------------------------------ behavioural findings
+    @property
+    def findings_path(self) -> Path:
+        return Path(self.settings.findings_path or Path(self.settings.db_path).parent / "behavioral_findings.json")
+
+    @cached_property
+    def _findings_state(self) -> tuple[list[dict] | None, str | None]:
+        """(findings, error). findings is None when there is no usable file; a file that cannot be
+        parsed is reported as an error, never served as partial data."""
+        path = self.findings_path
+        if not path.is_file():
+            return None, None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            items = data if isinstance(data, list) else list(data.get("findings", []))
+            for f in items:
+                for key in ("finding_id", "network", "source_host", "time_window", "evidence_refs", "alert_refs", "category"):
+                    if key not in f:
+                        raise ValueError(f"a finding has no '{key}'")
+            return items, None
+        except (ValueError, AttributeError, TypeError) as exc:
+            return None, f"{path.name} could not be read: {exc}"
+
+    @property
+    def findings(self) -> list[dict]:
+        """Behavioural findings from the file (read-only); [] when there is no usable file."""
+        return self._findings_state[0] or []
+
+    @property
+    def findings_available(self) -> bool:
+        return self._findings_state[0] is not None
+
+    @staticmethod
+    def _finding_view(finding: dict, max_refs: int | None) -> dict:
+        out = dict(finding)
+        if max_refs is not None:
+            out["evidence_refs"] = finding["evidence_refs"][:max_refs]
+            out["alert_refs"] = finding["alert_refs"][:max_refs]
+        out["evidence_refs_total"] = len(finding["evidence_refs"])
+        out["alert_refs_total"] = len(finding["alert_refs"])
+        return out
+
+    FINDING_SORTS = {
+        "start": lambda f: (f["time_window"]["start"], f["finding_id"]),
+        "score": lambda f: (-f.get("anomaly_score", {}).get("peak", 0.0), f["finding_id"]),
+        "flows": lambda f: (-f.get("supporting_flows", 0), f["finding_id"]),
+        "unalerted": lambda f: (-(f.get("supporting_flows", 0) - f.get("detection_overlap", {}).get("alerted_flows", 0)),
+                                f["finding_id"]),
+    }
+
+    def list_findings(self, *, network=None, category=None, host=None, limit=None, offset=0, sort="start",
+                      sustained=None, incident=None) -> dict:
+        items = [f for f in self.findings
+                 if (network is None or f.get("network") == network)
+                 and (category is None or f.get("category") == category)
+                 and (host is None or f.get("source_host") == host)
+                 and (sustained is None or f["time_window"].get("sustained") == sustained)
+                 and (incident is None or incident in (f.get("incident_refs") or []))]
+        items.sort(key=self.FINDING_SORTS[sort])
+        page = items[offset: None if limit is None else offset + limit]
+        return {"source": str(self.findings_path), "available": self.findings_available,
+                "error": self._findings_state[1], "sort": sort,
+                "notice": "Behavioural findings are observations of a label-free model, not alerts or verdicts.",
+                "total": len(items), "offset": offset,
+                "by_category": dict(Counter(f["category"] for f in items)),
+                "findings": [self._finding_view(f, PREVIEW) for f in page]}
+
+    def get_finding(self, finding_id: str, *, max_refs: int | None = None, refs_offset: int = 0) -> dict:
+        """One finding. By default every reference; max_refs / refs_offset page the flow and alert refs
+        (totals are always given), for findings with tens of thousands of supporting flows."""
+        for f in self.findings:
+            if f["finding_id"] == finding_id:
+                if max_refs is None and not refs_offset:
+                    return self._finding_view(f, None)
+                end = None if max_refs is None else refs_offset + max_refs
+                out = self._finding_view(f, None)
+                out["evidence_refs"] = f["evidence_refs"][refs_offset:end]
+                out["alert_refs"] = f["alert_refs"][refs_offset:end]
+                out["refs_offset"] = refs_offset
+                return out
+        raise NotFound(f"finding {finding_id} not found")
+
+    def _hubs(self) -> dict:
+        """Network-wide hub hosts (all stored alerts and findings), once per message count."""
+        key = message_count(self.settings.db_path)
+        cached = getattr(self, "_hub_cache", None)
+        if cached is None or cached[0] != key:
+            cached = self._hub_cache = (key, network_hubs(self.alerts(), self.findings))
+        return cached[1]
+
+    def finding_alerts(self, finding_id: str, *, limit: int = 50, offset: int = 0) -> dict:
+        """Alerts linked to one finding by the alert<->finding correlation model, strongest first."""
+        finding = next((f for f in self.findings if f["finding_id"] == finding_id), None)
+        if finding is None:
+            raise NotFound(f"finding {finding_id} not found")
+        key = (finding_id, message_count(self.settings.db_path))
+        cache = self.__dict__.setdefault("_finding_links_cache", {})
+        if key not in cache:
+            if len(cache) >= 64:
+                cache.pop(next(iter(cache)))
+            cache[key] = self._finding_links(finding)
+        res = cache[key]
+        return {**{k: v for k, v in res.items() if k != "links"}, "offset": offset,
+                "links": res["links"][offset: offset + limit]}
+
+    def _finding_links(self, finding: dict) -> dict:
+        net = finding["network"]
+        start = pd.Timestamp(finding["time_window"]["start"]) - pd.Timedelta(seconds=LinkConfig().time_margin_s)
+        end = pd.Timestamp(finding["time_window"]["end"]) + pd.Timedelta(seconds=LinkConfig().time_margin_s)
+        refs = set(finding["alert_refs"])
+        host = finding["source_host"]
+        cands = [a for a in self.alerts() if a.get("network") == net and (
+            a["message_id"] in refs or ((a.get("src_ip") == host or a.get("dst_ip") == host)
+                                        and start <= pd.Timestamp(a["first_seen"]) < end))]
+        linked = link_alerts_to_findings(cands, [finding], hubs=self._hubs())
+        links = sorted(linked["links"], key=lambda l: (-l["strength"], l["alert_id"]))
+        return {"finding_id": finding["finding_id"], "total": len(links),
+                "links_by_relation": linked["links_by_relation"], "links_by_level": linked["links_by_level"],
+                "rejected": linked["rejected"], "link_model": linked["version"],
+                "missing_alert_refs": sorted(refs - {a["message_id"] for a in cands}),
+                "links": links}
+
+    def incident_investigation(self, incident_id: str, version: int | None = None) -> dict:
+        """The structured investigation workflow for one incident version (read-only)."""
+        incident, _ = self._incident(incident_id, version)
+        reviews = self.reviews.history(incident_id=incident_id)
+        # messages are append-only and the findings file is replaced as a whole: the result only
+        # changes when the message count, the reviews or the findings file change
+        key = (incident_id, incident["version"], message_count(self.settings.db_path),
+               tuple(r["review_id"] for r in reviews), self.findings_available)
+        cache = self.__dict__.setdefault("_investigation_cache", {})
+        if key not in cache:
+            if len(cache) >= 32:
+                cache.pop(next(iter(cache)))
+            cache[key] = investigate_incident(incident, self._stored_alerts(incident),
+                                              self.findings if self.findings_available else None, reviews,
+                                              hubs=self._hubs())
+        return cache[key]
 
     def _stored_alerts(self, incident: dict) -> list[dict]:
         """The incident's stored alerts, oldest first (one read of the alert table)."""

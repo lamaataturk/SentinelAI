@@ -18,8 +18,8 @@ import streamlit as st  # noqa: E402
 
 from sentinelai.dashboard import nav, theme  # noqa: E402
 from sentinelai.dashboard.client import ApiClient, ApiError  # noqa: E402
-from sentinelai.dashboard.views import (alerts, frameworks, incidents, overview, reports,  # noqa: E402
-                                        reviews)
+from sentinelai.dashboard.views import (alerts, findings, frameworks, incidents, overview,  # noqa: E402
+                                        reports, reviews)
 from sentinelai.platform.config import Settings  # noqa: E402
 
 st.set_page_config(page_title="SentinelAI · SOC Dashboard", page_icon="🛡️", layout="wide",
@@ -35,6 +35,8 @@ pages = {
     "alerts": st.Page(alerts.render, title="Activity & Detection", icon=":material/monitoring:", url_path="alerts"),
     "incidents": st.Page(incidents.render, title="Incident Investigation", icon=":material/manage_search:",
                          url_path="incidents"),
+    "findings": st.Page(findings.render, title="Behavioural Findings", icon=":material/insights:",
+                        url_path="findings"),
     "frameworks": st.Page(frameworks.render, title="ATT&CK & Kill Chain", icon=":material/account_tree:",
                           url_path="frameworks"),
     "reports": st.Page(reports.render, title="Incident Reports", icon=":material/description:", url_path="reports"),

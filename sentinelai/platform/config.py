@@ -61,6 +61,9 @@ class Settings:
     # Host header values the API accepts. None skips the check (tests and
     # in-process use); from_env() always sets it.
     allowed_hosts: tuple[str, ...] | None = None
+    # Behavioural findings (scripts/evaluate_investigation_findings.py output). None looks for
+    # behavioral_findings.json next to the database; a missing file means "no findings".
+    findings_path: Path | None = None
 
     def __post_init__(self):
         if self.mode not in MODES:
@@ -92,6 +95,8 @@ class Settings:
         if "SENTINELAI_FLOWS_CSV" in env:
             value = env["SENTINELAI_FLOWS_CSV"].strip()
             overrides["flows_csv"] = None if value.lower() in ("", "none") else Path(value)
+        if env.get("SENTINELAI_FINDINGS"):
+            overrides["findings_path"] = Path(env["SENTINELAI_FINDINGS"])
         host = env.get("SENTINELAI_API_HOST", "127.0.0.1")
         port = int(env.get("SENTINELAI_API_PORT", "8000"))
         overrides["api_host"] = host
