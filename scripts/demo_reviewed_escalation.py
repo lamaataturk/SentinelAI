@@ -130,7 +130,7 @@ def main(argv=None) -> int:
                 "stages": [f"{s['stage']} ({s['support']})" for s in update["stage_hypotheses"]],
                 "reasons": assessment["severity_reasons"]}
 
-    summary = {"incident_id": main_incident["incident_id"], "network": net,
+    summary = {"incident_id": main_incident["incident_id"], "network": net, "source_run": str(source),
                "reviewed_alerts": {"scan": scan, "exploit": exploit, "web_shell": shell, "command": command},
                "before": show(main_incident, before), "after": show(after_update, after),
                "orchestrator": {k: v for k, v in result.items() if k != "errors"},

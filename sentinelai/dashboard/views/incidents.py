@@ -1,4 +1,11 @@
-"""Page 3: incident investigation (timeline, alerts, assessment, evidence, uncertainty)."""
+"""Page 3: incident investigation workspace.
+
+The top of the page answers the analyst's five questions from the stored incident: what
+happened, when, which hosts, why the alerts are related, and what to check next. The tabs
+then show the story (real order of events, with the technique and stage support of each
+step), the hosts and traffic between them, the agents' reasons for every link, the alerts
+down to their original flows, and the Response Agent's assessment.
+"""
 from __future__ import annotations
 
 import altair as alt
@@ -6,91 +13,354 @@ import pandas as pd
 import streamlit as st
 
 from sentinelai.dashboard import nav, theme
-from sentinelai.dashboard.views.alerts import METHOD_NAMES
+from sentinelai.dashboard.views.alerts import METHOD_NAMES, alert_detail
 from sentinelai.dashboard.views.common import fetch, incident_picker, system
 
-MAX_EVENTS = 300      # above this many alerts the timeline is grouped by alert type
+MAX_EVENTS = 300      # above this many alerts the story is grouped by alert type
 PAGE_SIZE = 100
+SUPPORT_RANK = {"strong": 3, "weak": 2, "unmapped": 1}
+LINK_RULES = {
+    "strong": "shared host or IP and a gap of 5 minutes or less, in Kill Chain order (or stage unknown)",
+    "weak": "a gap over 5 minutes, an out-of-order step, or a long-gap join (up to 24 h)",
+}
 
 
-def _timeline_chart(events: list[dict]) -> alt.Chart:
-    df = pd.DataFrame([{
-        "time": e["time"], "end": e["last_seen"], "alert": e["alert_id"], "type": e["kind"],
-        "summary": e["summary"], "rf_score": theme.fmt_score(e["rf_score"]),
-    } for e in events])
-    df["time"] = pd.to_datetime(df["time"])
-    df["end"] = pd.to_datetime(df["end"])
-    return alt.Chart(df).mark_circle(size=150, opacity=1).encode(
-        x=alt.X("time:T", title="Time (UTC), alert first seen"),
-        y=alt.Y("alert:N", sort=list(df["alert"]), title=None, axis=alt.Axis(labelOverlap=False)),
-        color=alt.Color("type:N", scale=alt.Scale(range=theme.CHART_COLORS),
-                        legend=alt.Legend(title="Alert type", orient="bottom")),
-        tooltip=[alt.Tooltip("alert:N"), alt.Tooltip("time:T", format="%H:%M:%S", title="first seen"),
-                 alt.Tooltip("end:T", format="%H:%M:%S", title="last seen"), "type", "rf_score", "summary"],
-    ).properties(height=34 * len(df) + 110, width="container")  # includes axis + legend
+def _support_color(support: str | None) -> str:
+    return theme.SUPPORT_COLORS.get(support or "not mapped", "#334155")
 
 
-def _timeline_list(events: list[dict]) -> str:
-    items = []
-    for e in events:
-        links = "".join(
-            theme.badge(f"linked to {l['linked_to']} via {l['shared_entity']} · {l['gap_seconds']}s · {l['strength']}",
-                        "#38BDF8" if l["strength"] == "strong" else "#FBBF24")
-            for l in e["links"]
-        )
-        where = " → ".join(theme.esc(theme.fmt_ip(v)) for v in (e["src_ip"], e["dst_ip"]) if v) or \
-            f"host {theme.esc(theme.fmt_ip(e['host_ip']))}"
-        items.append(
-            f'<div class="sx-tl-item"><div class="sx-tl-dot"></div>'
-            f'<div class="sx-tl-time">{theme.esc(theme.fmt_ts(e["time"]))} · {theme.esc(e["alert_id"])} · '
-            f'{theme.esc(e["kind"])} · RF {theme.esc(theme.fmt_score(e["rf_score"]))}</div>'
-            f'<div class="sx-tl-text">{theme.esc(e["summary"])} <span class="sx-muted">({where})</span></div>'
-            f"<div>{links}</div></div>"
-        )
-    return f'<div class="sx-tl">{"".join(items)}</div>'
+def _fmt_gap(seconds) -> str:
+    seconds = int(seconds or 0)
+    return f"{seconds} s" if seconds < 120 else (f"{seconds // 60} min" if seconds < 7200 else f"{seconds / 3600:.1f} h")
 
 
+def _evidence_strength(inc: dict) -> str:
+    supports = [f["support"] for f in inc["candidate_techniques"] + inc["stage_hypotheses"]]
+    best = max(supports, key=lambda s: SUPPORT_RANK.get(s, 0), default=None)
+    return {"strong": "strong", "weak": "weak only", "unmapped": "unmapped"}.get(best, "no technique evidence")
+
+
+# ------------------------------------------------------------------ the five questions
+def _five_questions(inc: dict, current: dict | None, timeline: dict, graph: dict) -> None:
+    if timeline["grouped"]:
+        steps = timeline["story"]
+        happened = " → ".join(f"<b>{theme.esc(s['kind'])}</b> ({s['alerts']:,})" for s in steps[:6]) + \
+            (f" and {len(steps) - 6} more type(s)" if len(steps) > 6 else "")
+    else:
+        kinds = []
+        for e in timeline["events"]:
+            if e["kind"] not in kinds:
+                kinds.append(e["kind"])
+        happened = " → ".join(f"<b>{theme.esc(k)}</b>" for k in kinds[:6]) or "no stored alerts"
+    techniques = ", ".join(f"possible {t['technique_id']} ({t['support']})" for t in inc["candidate_techniques"])
+    stages = ", ".join(s["stage"].replace("_", " ") for s in inc["stage_hypotheses"])
+    happened += f"<br><span class='sx-muted'>{theme.esc(techniques or 'No ATT&CK technique mapped')}; " \
+                f"{theme.esc('stages: ' + stages if stages else 'no Kill Chain stage hypothesis')}.</span>"
+    hosts = sorted(graph["nodes"], key=lambda n: -n["alerts"])[:5]
+    links = inc["link_summary"]
+    reasons = sorted(graph["link_reasons"], key=lambda r: -(r["strong"] + r["weak"]))[:3]
+    why = (f"{links['total']} link(s) between alert groups ({links['strong']} strong, {links['weak']} weak). "
+           + "; ".join(f"shared {theme.esc(r['shared_entity'])}: {r['strong']} strong / {r['weak']} weak" for r in reasons)
+           ) if links["total"] else "A single alert group: no links were needed."
+    if current and current["recommendations"]:
+        nxt = "; ".join(theme.esc(r["action"]) for r in current["recommendations"][:2])
+    else:
+        nxt = "No recommendation recorded."
+    if not inc["stage_hypotheses"]:
+        nxt += " <span class='sx-muted'>No stage is supported yet: reviewing the logs of the scanned and " \
+               "contacted hosts is what would confirm or rule out the techniques above.</span>"
+    c1, c2 = st.columns(2)
+    with c1:
+        theme.qa("What happened", happened)
+        theme.qa("When", f"{theme.esc(theme.fmt_ts(inc['start_time']))} → {theme.esc(theme.fmt_ts(inc['end_time']))}")
+        theme.qa("Which hosts", "".join(theme.chip(f"{n['id']} · {n['alerts']:,}") for n in hosts)
+                 + (f" <span class='sx-muted'>of {graph['hosts_total']} hosts</span>" if graph["hosts_total"] > 5 else ""))
+    with c2:
+        theme.qa("Why SentinelAI links these alerts", why)
+        theme.qa("What to check next", nxt)
+
+
+# ------------------------------------------------------------------ story
 def _activity_by_type(timeline: dict) -> alt.Chart:
     df = pd.DataFrame(timeline["buckets"])
     df["start"] = pd.to_datetime(df["start"])
     minutes = timeline["bucket_minutes"]
     unit = f"{minutes} min" if minutes < 60 else (f"{minutes // 60} h" if minutes < 1440 else f"{minutes // 1440} day")
     return alt.Chart(df).mark_bar().encode(
-        x=alt.X("start:T", title=f"Time (UTC), {unit} periods"),
+        x=theme.utc_axis("start:T", f"Time (UTC), {unit} periods"),
         y=alt.Y("alerts:Q", title="Alerts", stack=True),
         color=alt.Color("kind:N", scale=alt.Scale(range=theme.CHART_COLORS),
                         legend=alt.Legend(title="Alert type", orient="bottom", columns=3, labelLimit=260)),
-        tooltip=[alt.Tooltip("start:T", format="%Y-%m-%d %H:%M", title="period start"),
+        tooltip=[alt.Tooltip("utcyearmonthdatehoursminutes(start):T", format="%Y-%m-%d %H:%M",
+                             title="period start (UTC)"),
                  alt.Tooltip("kind:N", title="alert type"), "alerts"],
-    ).properties(height=300, width="container")
+    ).properties(height=240, width="container")
 
 
-def _story(steps: list[dict]) -> str:
-    items = []
-    for s in steps:
-        span = theme.fmt_ts(s["first_seen"])[11:16] + " → " + theme.fmt_ts(s["last_seen"])[11:16]
-        day = theme.fmt_ts(s["first_seen"])[:10]
-        score = "" if s["max_rf_score"] is None else f" · highest RF score {s['max_rf_score']:.2f}"
-        items.append(
-            f'<div class="sx-tl-item"><div class="sx-tl-dot"></div>'
-            f'<div class="sx-tl-time">{theme.esc(day)} {theme.esc(span)} UTC · first alert '
-            f'{theme.esc(s["first_alert"])}</div>'
-            f'<div class="sx-tl-text"><b>{theme.esc(s["kind"])}</b> · {s["alerts"]:,} alert(s){theme.esc(score)}'
-            f' <span class="sx-muted">(mostly to {theme.esc(", ".join(s["top_targets"]))})</span></div></div>'
-        )
-    return f'<div class="sx-tl">{"".join(items)}</div>'
+def _step_body(s: dict) -> tuple[str, str]:
+    parts = [f"{s['alerts']:,} alert(s)",
+             "detected by " + ", ".join(f"{METHOD_NAMES.get(d, d)} {n:,}" for d, n in s["detectors"].items())]
+    if s["max_rf_score"] is not None:
+        parts.append(f"highest RF score {s['max_rf_score']:.2f}")
+    parts.append("mostly to " + ", ".join(s["top_targets"]))
+    body = theme.esc(" · ".join(parts))
+    color = "#334155"
+    if s["techniques"]:
+        for t in s["techniques"]:
+            stage = ", ".join(f"{k.replace('_', ' ')} ({v})" for k, v in t["stage_hypotheses"].items()) or \
+                "no stage hypothesis"
+            body += "<br>" + theme.badge(f"Possible {t['technique_id']} · {t['name']} · {t['support']}",
+                                         _support_color(t["support"])) + f"<span class='sx-muted'>{theme.esc(stage)}</span>"
+            color = _support_color(t["support"])
+    else:
+        body += "<br><span class='sx-muted'>No ATT&CK technique: a Random Forest score alone is not technique evidence.</span>"
+    body += f"<br><span class='sx-muted'>First alert: {theme.esc(s['first_alert'])}</span>"
+    return body, color
 
 
-def _refs(refs: list[str], total: int | None) -> str:
-    more = (total or len(refs)) - len(refs)
-    return "".join(theme.chip(r) for r in refs) + (
-        f" <span class='sx-muted'>… and {more:,} more</span>" if more > 0 else "")
+def _story(inc: dict, timeline: dict) -> None:
+    if timeline["grouped"]:
+        theme.section(f"Alerts over time ({timeline['events_total']:,} alerts)")
+        st.altair_chart(_activity_by_type(timeline))
+        for note in timeline.get("order_notes", []):
+            theme.banner("Order differs from the Kill Chain: " + note, "warn")
+        theme.section("What happened, in the order it happened")
+        theme.html_block("".join(theme.step(
+            s["kind"], f"{theme.fmt_ts(s['first_seen'])} → {theme.fmt_ts(s['last_seen'])[11:]}", *_step_body(s))
+            for s in timeline["story"]))
+        first = [s["first_alert"] for s in timeline["story"]]
+        pick = st.selectbox("Inspect the first alert of a step", first, key=f"story-pick-{inc['incident_id']}",
+                            format_func=lambda a: next(f"{s['kind']} · {a}" for s in timeline["story"]
+                                                       if s["first_alert"] == a))
+        if st.button("Open in the evidence explorer", key=f"story-open-{inc['incident_id']}"):
+            st.session_state[f"ev-alert-{inc['incident_id']}"] = pick
+            st.session_state["inc-step"] = "Alerts & evidence"
+            st.rerun()
+    elif timeline["events"]:
+        theme.section("Chronological timeline")
+        items = []
+        for e in timeline["events"]:
+            links = "".join(theme.badge(f"linked to {l['linked_to']} via {l['shared_entity']} · "
+                                        f"{_fmt_gap(l['gap_seconds'])} · {l['strength']}",
+                                        _support_color("strong" if l["strength"] == "strong" else "weak"))
+                            for l in e["links"])
+            where = " → ".join(theme.esc(theme.fmt_ip(v)) for v in (e["src_ip"], e["dst_ip"]) if v) or \
+                f"host {theme.esc(theme.fmt_ip(e['host_ip']))}"
+            items.append(
+                f'<div class="sx-tl-item"><div class="sx-tl-dot"></div>'
+                f'<div class="sx-tl-time">{theme.esc(theme.fmt_ts(e["time"]))} · {theme.esc(e["alert_id"])} · '
+                f'{theme.esc(e["kind"])} · RF {theme.esc(theme.fmt_score(e["rf_score"]))}</div>'
+                f'<div class="sx-tl-text">{theme.esc(e["summary"])} <span class="sx-muted">({where})</span></div>'
+                f"<div>{links}</div></div>")
+        theme.html_block(f'<div class="sx-tl">{"".join(items)}</div>')
+    else:
+        theme.empty("None of this incident's alerts are stored.")
+
+
+# ------------------------------------------------------------------ relationships
+def _dot(graph: dict) -> str:
+    def node_id(h):
+        return '"' + h.replace('"', "") + '"'
+    shared = {r["shared_entity"].split(":", 1)[-1]: r for r in graph["link_reasons"]}
+    lines = ['digraph G {', 'bgcolor="transparent"; layout=circo; mindist=0.35; splines=true; outputorder=edgesfirst;',
+             'node [shape=box, style="rounded,filled", fillcolor="#0F1622", color="#334155", fontcolor="#E5E7EB", '
+             'fontname="Segoe UI", fontsize=10, penwidth=1];',
+             'edge [color="#3B82F6", fontcolor="#8B95A7", fontname="Segoe UI", fontsize=8, arrowsize=0.6];',
+             'size="13,8";']
+    for n in graph["nodes"]:
+        link = shared.get(n["id"])
+        style = ""
+        if link and link["strong"]:
+            style = ', color="#22D3EE", penwidth=2'
+        elif link and link["weak"]:
+            style = ', color="#EAB308", penwidth=1.5, style="rounded,filled,dashed"'
+        lines.append(f'{node_id(n["id"])} [label="{n["id"]}\\n{n["alerts"]:,} alerts"{style}];')
+    biggest = max((e["alerts"] for e in graph["edges"]), default=1)
+    for e in graph["edges"]:
+        kind = next(iter(e["kinds"]))
+        width = 0.6 + 3 * (e["alerts"] / biggest)
+        lines.append(f'{node_id(e["source"])} -> {node_id(e["target"])} '
+                     f'[label="{kind.replace(chr(34), "")} ({e["alerts"]:,})", penwidth={width:.2f}];')
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def _relationships(inc: dict, graph: dict) -> None:
+    theme.section(f"Hosts and the alert traffic between them ({len(graph['edges'])} busiest of "
+                  f"{graph['edges_total']:,} host pairs)")
+    st.caption("Arrows: alerts from source to destination, labelled with the main alert type; thicker = more alerts. "
+               "Cyan border: host that links alert groups through a strong link; dashed amber: weak links only.")
+    if graph["edges"]:
+        st.graphviz_chart(_dot(graph), width="stretch")
+    else:
+        theme.empty("No host pairs stored for this incident.")
+    ids = [n["id"] for n in sorted(graph["nodes"], key=lambda n: -n["alerts"])]
+    if not ids:
+        return
+    host = st.selectbox("Inspect a host", ids, key=f"graph-host-{inc['incident_id']}")
+    out_edges = [e for e in graph["edges"] if e["source"] == host]
+    in_edges = [e for e in graph["edges"] if e["target"] == host]
+    link = next((r for r in graph["link_reasons"] if r["shared_entity"].split(":", 1)[-1] == host), None)
+    c1, c2 = st.columns(2)
+    with c1:
+        theme.kv([("Alerts involving it", f"{next(n['alerts'] for n in graph['nodes'] if n['id'] == host):,}"),
+                  ("Named in the incident", "yes" if next(n for n in graph["nodes"] if n["id"] == host)
+                   ["named_in_incident"] else "no"),
+                  ("Links through this host", f"{link['strong']} strong, {link['weak']} weak, longest gap "
+                   f"{_fmt_gap(link['max_gap_seconds'])}" if link else "none")])
+    with c2:
+        rows = [{"direction": "sends to", "host": e["target"], "alerts": e["alerts"], "main type": next(iter(e["kinds"]))}
+                for e in out_edges] + \
+               [{"direction": "receives from", "host": e["source"], "alerts": e["alerts"], "main type": next(iter(e["kinds"]))}
+                for e in in_edges]
+        if rows:
+            st.dataframe(pd.DataFrame(rows), hide_index=True, height=min(260, 38 + 35 * len(rows)))
+
+
+# ------------------------------------------------------------------ reasoning
+def _reasoning(inc: dict, graph: dict) -> None:
+    theme.section("Why each alert group belongs to the incident")
+    st.caption(f"Strong link: {LINK_RULES['strong']}. Weak link: {LINK_RULES['weak']}. "
+               "Being close in time alone never links alerts.")
+    links = inc.get("links_preview", [])
+    if links:
+        st.dataframe(pd.DataFrame([{
+            "Alert group (first alert)": l["alert_id"], "Linked to": l["linked_to"],
+            "Shared host / IP": l["shared_entity"], "Time gap": _fmt_gap(l["gap_seconds"]),
+            "Strength": l["strength"],
+            "Why": ("long-gap join: same host up to 24 h later, stages move forward" if l.get("long_gap") else
+                    "step from an earlier Kill Chain stage" if l.get("order") == "out_of_order" else
+                    "same host, gap over 5 minutes" if l["strength"] == "weak" else
+                    "same host within 5 minutes, in stage order"),
+        } for l in links]), hide_index=True, height=min(420, 38 + 35 * len(links)))
+        if inc["link_summary"]["total"] > len(links):
+            st.caption(f"First {len(links)} of {inc['link_summary']['total']:,} links shown.")
+    else:
+        theme.empty("This incident is one alert group: there are no links to explain.")
+    c1, c2 = st.columns(2)
+    with c1:
+        theme.section("Observed, inferred, unknown")
+        techniques = inc["candidate_techniques"]
+        theme.kv([
+            ("Observed", f"{inc['alert_count']:,} alerts from the Detection Agent with their flows and rule hits"),
+            ("Inferred", "; ".join(f"possible {t['technique_id']} ({t['support']})" for t in techniques)
+             or "no technique"),
+            ("Stage hypotheses", "; ".join(f"{s['stage'].replace('_', ' ')} ({s['support']})"
+                                           for s in inc["stage_hypotheses"]) or "none"),
+            ("Confirmed", "nothing: only an analyst can confirm a finding"),
+        ])
+        for note in inc["uncertainty"]:
+            theme.html_block(f"<div class='sx-rec'>{theme.esc(note)}</div>")
+    with c2:
+        theme.section("Possible innocent explanations")
+        for b in inc["benign_explanations"] or []:
+            theme.html_block(f"<div class='sx-rec'><div class='sx-rec-action'>{theme.esc(b['technique_id'])}</div>"
+                             f"<div class='sx-rec-reason'>{theme.esc(b['text'])}</div>"
+                             f"<div class='sx-muted'>Source: {theme.esc(b['source'])}</div></div>")
+        if not inc["benign_explanations"]:
+            theme.empty("The knowledge base lists no benign explanation for this incident's techniques.")
+
+
+# ------------------------------------------------------------------ alerts and evidence
+def _alerts_and_evidence(inc: dict, incident_id: str, version: int) -> None:
+    f1, f2, f3 = st.columns([2.4, 1.6, 1])
+    kind_slot = f1.empty()
+    order = f2.selectbox("Order", ["Highest RF score first", "Oldest first"], key="inc-al-sort")
+    kind = st.session_state.get(f"inc-al-kind-{incident_id}", "All")
+    page = st.session_state.get(f"inc-al-page-{incident_id}", 1)
+    data = fetch(f"/api/incidents/{incident_id}/alerts", version=version, limit=PAGE_SIZE,
+                 offset=(page - 1) * PAGE_SIZE, sort="score" if order.startswith("Highest") else "time",
+                 kind=None if kind == "All" else kind)
+    with kind_slot:
+        st.selectbox("Alert type", ["All"] + list(data["kind_counts"]), key=f"inc-al-kind-{incident_id}",
+                     format_func=lambda k: k if k == "All" else f"{k} ({data['kind_counts'].get(k, 0):,})")
+    total = data["total"]
+    pages = max(1, -(-total // PAGE_SIZE))
+    if pages > 1:
+        st.session_state[f"inc-al-page-{incident_id}"] = min(page, pages)
+        f3.number_input("Page", 1, pages, key=f"inc-al-page-{incident_id}")
+    alerts = data["items"]
+    if not alerts:
+        theme.empty("No stored alerts match.")
+    else:
+        st.caption(f"Showing {(page - 1) * PAGE_SIZE + 1:,}–{min(page * PAGE_SIZE, total):,} of {total:,} alert(s). "
+                   + " · ".join(f"{METHOD_NAMES.get(d, d)}: {n:,}" for d, n in data["detector_counts"].items()))
+        st.dataframe(pd.DataFrame([{
+            "Alert": a["message_id"], "First seen (UTC)": theme.fmt_ts(a["first_seen"]),
+            "Alert type": a["kind"], "RF score": a["rf_score"],
+            "Detected by": METHOD_NAMES.get(a["detector"], a["detector"]),
+            "Source": theme.fmt_ip(a["src_ip"] or a["host_ip"]),
+            "Destination": theme.fmt_ip(a["dst_ip"]) + ("" if a["dst_port"] is None else f" : {a['dst_port']}"),
+            "Rules": ", ".join(a["rule_hits"]) or "none",
+        } for a in alerts]), hide_index=True, height=min(380, 38 + 35 * len(alerts)),
+            column_config={"RF score": st.column_config.ProgressColumn(
+                "RF score", min_value=0.0, max_value=1.0, format="%.2f")})
+    if inc["missing_alerts"]:
+        theme.banner(f"{inc['missing_alerts_total']} referenced alert(s) not found in shared memory: "
+                     + ", ".join(inc["missing_alerts"]), "error")
+
+    theme.section("Evidence explorer: incident → incident version → alert → original flow")
+    key = f"ev-alert-{incident_id}"
+    choices = [a["message_id"] for a in alerts]
+    if st.session_state.get(key) and st.session_state[key] not in choices:
+        choices = [st.session_state[key]] + choices
+    if not choices:
+        return
+    picked = st.selectbox("Alert", choices, key=key)
+    theme.html_block(theme.chip(f"incident {incident_id}") + " → "
+                     + theme.chip(f"IncidentUpdate {inc['message_id']} (v{inc['version']})") + " → "
+                     + theme.chip(f"alert {picked}") + " → " + theme.chip("flow (below)"))
+    alert_detail(picked, key_prefix=f"inc-{incident_id}")
+
+
+# ------------------------------------------------------------------ assessment
+def _assessment(inc: dict, current: dict | None, incident_id: str) -> None:
+    if current is None:
+        theme.empty("No assessment exists for the latest version of this incident.")
+        return
+    c1, c2 = st.columns([3, 2])
+    with c1:
+        with st.container(border=True):
+            theme.html_block(theme.severity_badge(current["severity"])
+                             + theme.badge(f"Policy rule: {current['policy_rule_id']}", "#3B82F6")
+                             + theme.badge(f"Judged version: v{current['incident_version']}", "#94A3B8"))
+            st.markdown("**Why this severity**")
+            for reason in current["severity_reasons"]:
+                theme.html_block(f"<div class='sx-tl-text'>• {theme.esc(reason)}</div>")
+            more = current.get("evidence_refs_total", len(current["evidence_refs"])) - len(current["evidence_refs"])
+            st.markdown("**Evidence the assessment cites**")
+            theme.html_block("".join(theme.chip(r) for r in current["evidence_refs"])
+                             + (f" <span class='sx-muted'>… and {more:,} more</span>" if more > 0 else ""))
+    with c2:
+        with st.container(border=True):
+            rs = current["review_summary"]
+            st.markdown("**Recommendations (advice only, nothing is executed)**")
+            theme.html_block(theme.badge(f"{rs['pending']} pending", "#EAB308")
+                             + theme.badge(f"{rs['approved']} approved", "#22C55E")
+                             + theme.badge(f"{rs['rejected']} rejected", "#EF4444"))
+            for rec in current["recommendations"]:
+                why = rec.get("reason") or ""
+                theme.html_block(f"<div class='sx-rec'><div class='sx-rec-action'>{theme.esc(rec['action'])}</div>"
+                                 + (f"<div class='sx-rec-reason'>{theme.esc(why)}</div>" if why else "")
+                                 + f"<div>{theme.decision_badge(rec['review_decision'])}</div></div>")
+    b1, b2, b3 = st.columns(3)
+    if current["recommendations"] and b1.button("Review the recommendations", key="inc-to-review"):
+        nav.go("reviews", review_assessment=current["message_id"])
+    if b2.button("ATT&CK and Kill Chain view", key="inc-to-fw"):
+        nav.go("frameworks", incident_id=incident_id)
+    if b3.button("Incident report", key="inc-to-report"):
+        nav.go("reports", report_assessment=current["message_id"])
+    outdated = [a for a in inc["assessments"] if not a["is_current"]]
+    if outdated:
+        st.caption("Earlier versions were assessed as: "
+                   + ", ".join(f"v{a['incident_version']} {a['severity']} ({a['policy_rule_id']})" for a in outdated))
 
 
 def render() -> None:
     sys_info = system()
     theme.header("Incident Investigation",
-                 "Incidents built by the Investigation Agent and judged by the Response Agent.")
+                 "One incident at a time: what happened, when, which hosts, why the alerts are linked, "
+                 "and what to check next.")
     theme.demo_banner(sys_info)
 
     incidents = fetch("/api/incidents")["items"]
@@ -107,7 +377,8 @@ def render() -> None:
                                format_func=lambda v: f"v{v} (latest)" if v == versions[-1] else f"v{v}")
     inc = fetch(f"/api/incidents/{incident_id}", version=version, compact="true")
     current = inc["current_assessment"]
-    links = inc["link_summary"]
+    timeline = fetch(f"/api/incidents/{incident_id}/timeline", version=version, max_events=MAX_EVENTS)
+    graph = fetch(f"/api/incidents/{incident_id}/graph", version=version)
 
     if not inc["is_latest_version"]:
         theme.banner(f"You are viewing version {version}. The latest version is {inc['latest_version']}; "
@@ -115,153 +386,28 @@ def render() -> None:
 
     with st.container(border=True):
         theme.html_block(
-            f"<span style='font-size:1.3rem;font-weight:700'>{theme.esc(inc['incident_id'])}</span> "
+            f"<span style='font-size:1.2rem;font-weight:650'>{theme.esc(inc['incident_id'])}</span> "
             f"<span class='sx-muted'>version {inc['version']} · {theme.esc(inc['status'])} · "
             f"network {theme.esc(inc['network'])}</span><br>"
             + theme.severity_badge(current["severity"] if current else None)
             + theme.badge(f"Confidence: {inc['confidence']}", "#94A3B8")
-            + theme.badge("Possible incident, not confirmed", "#FBBF24")
-        )
+            + theme.badge(f"Evidence: {_evidence_strength(inc)}", _support_color(
+                max((f["support"] for f in inc["candidate_techniques"] + inc["stage_hypotheses"]),
+                    key=lambda s: SUPPORT_RANK.get(s, 0), default=None)))
+            + theme.badge(f"{inc['alert_count']:,} alerts", "#3B82F6")
+            + theme.badge("Possible incident, not confirmed", "#EAB308"))
         st.write("")
-        cols = st.columns(4)
-        with cols[0]:
-            theme.metric("Alerts", f"{inc['alert_count']:,}", f"{inc['missing_alerts_total']} missing", "#818CF8")
-        with cols[1]:
-            theme.metric("Start (UTC)", theme.fmt_ts(inc["start_time"])[11:19] or "-",
-                         theme.fmt_ts(inc["start_time"])[:10], "#38BDF8")
-        with cols[2]:
-            theme.metric("End (UTC)", theme.fmt_ts(inc["end_time"])[11:19] or "-",
-                         theme.fmt_ts(inc["end_time"])[:10], "#38BDF8")
-        with cols[3]:
-            theme.metric("Alert links", links["total"], f"{links['weak']} weak", "#FBBF24")
-        st.write("")
-        ents = inc["entities"]
-        theme.html_block("<span class='sx-muted'>IPs </span>" + "".join(theme.chip(i) for i in ents.get("ips", []))
-                         + "<span class='sx-muted'> Hosts </span>" + "".join(theme.chip(h) for h in ents.get("hosts", []))
-                         + ("<span class='sx-muted'> Users </span>" + "".join(theme.chip(u) for u in ents["users"])
-                            if ents.get("users") else ""))
+        _five_questions(inc, current, timeline, graph)
 
-    st.write("")
-    step = st.radio("Investigation step", ["1 · Timeline", "2 · Related alerts", "3 · Assessment",
-                                           "4 · Evidence & uncertainty"], horizontal=True, key="inc-step",
-                    label_visibility="collapsed")
-
-    if step.startswith("1"):
-        timeline = fetch(f"/api/incidents/{incident_id}/timeline", version=version, max_events=MAX_EVENTS)
-        if timeline["grouped"]:
-            theme.section(f"Alerts over time ({timeline['events_total']:,} alerts)")
-            st.altair_chart(_activity_by_type(timeline))
-            theme.section("What happened, in order")
-            theme.html_block(_story(timeline["story"]))
-        elif timeline["events"]:
-            theme.section("Chronological timeline")
-            st.altair_chart(_timeline_chart(timeline["events"]))
-            theme.html_block(_timeline_list(timeline["events"]))
-        else:
-            theme.empty("None of this incident's alerts are stored.")
-
-    elif step.startswith("2"):
-        theme.section("Related alerts")
-        f1, f2, f3 = st.columns([2.4, 1.6, 1])
-        kind_slot = f1.empty()
-        order = f2.selectbox("Order", ["Highest RF score first", "Oldest first"], key="inc-al-sort")
-        kind = st.session_state.get(f"inc-al-kind-{incident_id}", "All")
-        page = st.session_state.get(f"inc-al-page-{incident_id}", 1)
-        data = fetch(f"/api/incidents/{incident_id}/alerts", version=version, limit=PAGE_SIZE,
-                     offset=(page - 1) * PAGE_SIZE, sort="score" if order.startswith("Highest") else "time",
-                     kind=None if kind == "All" else kind)
-        kinds = ["All"] + list(data["kind_counts"])
-        with kind_slot:
-            st.selectbox("Alert type", kinds, key=f"inc-al-kind-{incident_id}",
-                         format_func=lambda k: k if k == "All" else f"{k} ({data['kind_counts'].get(k, 0):,})")
-        total = data["total"]
-        pages = max(1, -(-total // PAGE_SIZE))
-        if pages > 1:
-            st.session_state[f"inc-al-page-{incident_id}"] = min(page, pages)
-            f3.number_input("Page", 1, pages, key=f"inc-al-page-{incident_id}")
-        alerts = data["items"]
-        if alerts:
-            st.caption(f"Showing {(page - 1) * PAGE_SIZE + 1:,}–{min(page * PAGE_SIZE, total):,} of {total:,} alert(s). "
-                       + " · ".join(f"{METHOD_NAMES.get(d, d)}: {n:,}" for d, n in data["detector_counts"].items()))
-            st.dataframe(pd.DataFrame([{
-                "Alert": a["message_id"], "First seen (UTC)": theme.fmt_ts(a["first_seen"]),
-                "Alert type": a["kind"], "RF score": a["rf_score"],
-                "Detected by": METHOD_NAMES.get(a["detector"], a["detector"]),
-                "Source": theme.fmt_ip(a["src_ip"] or a["host_ip"]),
-                "Destination": theme.fmt_ip(a["dst_ip"]) + ("" if a["dst_port"] is None else f" : {a['dst_port']}"),
-                "Rules": ", ".join(a["rule_hits"]) or "none",
-            } for a in alerts]), hide_index=True, height=min(460, 38 + 35 * len(alerts)),
-                column_config={"RF score": st.column_config.ProgressColumn(
-                    "RF score", min_value=0.0, max_value=1.0, format="%.2f")})
-            pick = st.selectbox("Open alert details", [a["message_id"] for a in alerts], key="inc-alert-pick")
-            if st.button("Open in Alerts page"):
-                nav.go("alerts", alert_id=pick, **{"al-q": pick, "al-det": "All", "al-ip": "", "al-kind": "All",
-                                                   "al-sev": "All", "al-min": 0.0, "al-page": 1})
-        else:
-            theme.empty("No stored alerts match.")
-        if inc["missing_alerts"]:
-            theme.banner(f"{inc['missing_alerts_total']} referenced alert(s) not found in shared memory: "
-                         + ", ".join(inc["missing_alerts"]), "error")
-
-    elif step.startswith("3"):
-        theme.section("Severity assessment (Response Agent)")
-        if current is None:
-            theme.empty("No assessment exists for the latest version of this incident.")
-        else:
-            c1, c2 = st.columns([3, 2])
-            with c1:
-                with st.container(border=True):
-                    theme.html_block(theme.severity_badge(current["severity"])
-                                     + theme.badge(f"Policy rule: {current['policy_rule_id']}", "#38BDF8")
-                                     + theme.badge(f"Judged version: v{current['incident_version']}", "#94A3B8"))
-                    st.markdown("**Why this severity**")
-                    for reason in current["severity_reasons"]:
-                        theme.html_block(f"<div class='sx-tl-text'>• {theme.esc(reason)}</div>")
-                    st.markdown("**Assessment evidence**")
-                    theme.html_block(_refs(current["evidence_refs"], current.get("evidence_refs_total")))
-            with c2:
-                with st.container(border=True):
-                    rs = current["review_summary"]
-                    st.markdown("**Defensive recommendations (advice only)**")
-                    theme.html_block(theme.badge(f"{rs['pending']} pending", "#FBBF24")
-                                     + theme.badge(f"{rs['approved']} approved", "#22C55E")
-                                     + theme.badge(f"{rs['rejected']} rejected", "#EF4444"))
-                    for rec in current["recommendations"]:
-                        theme.html_block(f"<div class='sx-rec'><div class='sx-rec-action'>{theme.esc(rec['action'])}"
-                                         f"</div><div>{theme.decision_badge(rec['review_decision'])}</div></div>")
-                    if current["recommendations"] and st.button("Review these recommendations"):
-                        nav.go("reviews", review_assessment=current["message_id"])
-        outdated = [a for a in inc["assessments"] if not a["is_current"]]
-        if outdated:
-            st.caption("Older assessments (for earlier incident versions): "
-                       + ", ".join(f"{a['message_id']} (v{a['incident_version']}, {a['severity']})" for a in outdated))
-
+    tabs = ["Story", "Relationships", "Reasoning", "Alerts & evidence", "Assessment"]
+    step = st.radio("View", tabs, horizontal=True, key="inc-step", label_visibility="collapsed")
+    if step == "Story":
+        _story(inc, timeline)
+    elif step == "Relationships":
+        _relationships(inc, graph)
+    elif step == "Reasoning":
+        _reasoning(inc, graph)
+    elif step == "Alerts & evidence":
+        _alerts_and_evidence(inc, incident_id, version)
     else:
-        c1, c2 = st.columns(2)
-        with c1:
-            theme.section("Uncertainty and missing information")
-            for note in inc["uncertainty"] or ["No uncertainty notes recorded by the Investigation Agent."]:
-                theme.html_block(f"<div class='sx-rec'>{theme.esc(note)}</div>")
-            for l in inc["weak_links"]:
-                theme.html_block(f"<div class='sx-rec'>Weak link: {theme.esc(l['alert_id'])} → "
-                                 f"{theme.esc(l['linked_to'])} ({theme.esc(l['shared_entity'])}, "
-                                 f"{l['gap_seconds']} s gap)</div>")
-            if links["weak"] > len(inc["weak_links"]):
-                st.caption(f"… and {links['weak'] - len(inc['weak_links']):,} more weak links.")
-            for a in inc["missing_alerts"]:
-                theme.html_block(f"<div class='sx-rec'>Missing referenced alert: {theme.esc(a)}</div>")
-            unmapped = [t["technique_id"] for t in inc["candidate_techniques"] if t["support"] == "unmapped"]
-            if unmapped:
-                theme.html_block(f"<div class='sx-rec'>Unmapped techniques: {theme.esc(', '.join(unmapped))}</div>")
-        with c2:
-            theme.section("Possible benign explanations")
-            if inc["benign_explanations"]:
-                for b in inc["benign_explanations"]:
-                    theme.html_block(f"<div class='sx-rec'><div class='sx-rec-action'>{theme.esc(b['technique_id'])}"
-                                     f"</div><div class='sx-rec-reason'>{theme.esc(b['text'])}</div>"
-                                     f"<div class='sx-muted'>Source: {theme.esc(b['source'])}</div></div>")
-            else:
-                theme.empty("The knowledge base lists no benign explanation for this incident's techniques.")
-            st.caption("These are documented alternative explanations from the O-1 knowledge base, not observed findings.")
-        theme.section("Incident evidence references")
-        theme.html_block(_refs(inc["evidence_refs"], inc.get("evidence_refs_total")))
+        _assessment(inc, current, incident_id)

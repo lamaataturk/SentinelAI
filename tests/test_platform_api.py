@@ -353,3 +353,39 @@ def test_unexpected_errors_hide_internals(api, monkeypatch):
     assert r.status_code == 500
     assert r.json() == {"detail": "internal server error"}
     assert "ZeroDivisionError" not in r.text
+
+
+# ------------------------------------------------------------------ investigation views (3 Dec 2026)
+def test_run_info_names_the_data_shown(api):
+    run = api.get("/api/run").json()
+    assert run["is_demo_data"] is True and run["data_source"] == "fixtures"
+    assert run["networks"] == ["fixture-net"] and run["last_message_at"]
+    assert run["flows_processed"] is None          # no run summary for the demo: not invented
+
+
+def test_flow_endpoint_returns_the_original_flow_without_labels(api):
+    flow = api.get("/api/flows/f-000021").json()
+    assert flow["flow_id"] == "f-000021" and "win5_dns_avg_bytes" in flow and "bytes" in flow
+    assert "label" not in flow and "label_raw" not in flow
+    assert api.get("/api/flows/f-999999").status_code == 404
+
+
+def test_incident_graph_and_detection_views_match_the_alerts(api):
+    graph = api.get("/api/incidents/inc-0001/graph").json()
+    alerts = api.get("/api/incidents/inc-0001/alerts").json()["items"]
+    assert sum(e["alerts"] for e in graph["edges"]) == len(alerts)
+    assert {n["id"] for n in graph["nodes"]} >= {e["source"] for e in graph["edges"]}
+    detection = api.get("/api/detection").json()
+    stored = fixture("alerts.json")
+    scored = sum(1 for a in stored if a["rf_score"] is not None)
+    assert sum(b["alerts"] for b in detection["score_histogram"]) == scored
+    assert sum(detection["unscored_alerts"].values()) == len(stored) - scored
+
+
+def test_evaluation_view_is_marked_as_ground_truth(api):
+    body = api.get("/api/evaluation").json()
+    assert body["uses_ground_truth"] is True and "never read labels" in body["note"]
+
+
+def test_small_report_has_no_separate_evidence_export(api):
+    assert api.get("/api/reports/repreq-0001/evidence").status_code == 404

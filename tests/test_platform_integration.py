@@ -144,7 +144,7 @@ def test_full_app_starts_on_the_overview(live_api):
 
 @pytest.mark.parametrize("page, expected", [
     ("overview", ["Security Operations Overview", "DEMONSTRATION DATA", ">11<", "inc-0001"]),
-    ("alerts", ["Alerts", "11 alert(s) match", "not a calibrated probability"]),
+    ("alerts", ["What the Detection Agent flagged", "11 alert(s) match", "not a calibrated probability"]),
     ("incidents", ["Incident Investigation", "inc-0001", "Severity: High", "Possible incident, not confirmed"]),
     ("frameworks", ["Cyber Kill Chain", "Possible T1595", "Nothing on this page is confirmed"]),
     ("reports", ["Incident Reports", "# SentinelAI Incident Report", "Evidence validation"]),

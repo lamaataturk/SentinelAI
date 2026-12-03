@@ -34,8 +34,10 @@ def _kill_chain(stages: list[dict]) -> str:
         filled = s["support"] in ("strong", "weak")
         background = f"{color}22" if filled else "rgba(17,26,46,.6)"
         border = f"{color}" if filled else "#22314F"
-        label = {"strong": "Possible · strong support", "weak": "Possible · weak support",
-                 "unmapped": "Unmapped", "no_hypothesis": "No hypothesis"}[s["support"]]
+        label = {"strong": "Strongly supported", "weak": "Weakly supported",
+                 "unmapped": "Unknown (unmapped)", "no_hypothesis": "Not observed"}[s["support"]]
+        if s["support"] == "strong" and s.get("reviewed_evidence"):
+            label = "Strong · analyst-reviewed evidence"
         cells.append(
             f"<div class='sx-kc-stage' style='background:{background};border-color:{border}'>"
             f"<div class='sx-kc-order'>Stage {theme.esc(s['order'] or '')}</div>"
@@ -96,6 +98,10 @@ def render() -> None:
                         f"<div class='sx-rec-action'>Possible {theme.esc(t['technique_id'])} · "
                         f"{theme.esc(t['name'])}{link}</div>"
                         + theme.support_badge(t["support"])
+                        + (theme.badge("analyst-reviewed evidence", theme.SUPPORT_COLORS["reviewed"])
+                           if t.get("reviewed_evidence") else "")
+                        + theme.badge(f"{t.get('evidence_total', len(t['evidence'])):,} evidence reference(s)",
+                                      "#475569")
                         + "".join(theme.badge(f"Tactic: {x}", "#818CF8") for x in t["tactics"])
                         + f"<div class='sx-muted' style='margin:.3rem 0'>Kill Chain stages this technique may "
                           f"point to (O-1 knowledge base): {theme.esc(stages)}</div>"

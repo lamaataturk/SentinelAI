@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from sentinelai.dashboard import theme
+from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.client import ApiError
 from sentinelai.dashboard.views.common import client, fetch, system
 
@@ -106,6 +106,9 @@ def render() -> None:
                              + "".join(theme.chip(r) for r in a["evidence_refs"])
                              + (f" <span class='sx-muted'>… and {a['evidence_refs_total'] - len(a['evidence_refs']):,} more</span>"
                                 if a["evidence_refs_total"] > len(a["evidence_refs"]) else "") + "</div>")
+
+            if st.button("Open the incident behind these recommendations", key="rv-open-inc"):
+                nav.go("incidents", incident_id=a["incident_id"])
 
         for rec in a["recommendations"]:
             _recommendation(a, rec, analyst)

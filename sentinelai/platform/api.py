@@ -148,7 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         offset: int = Query(0, ge=0),
         kind: str | None = Query(None, max_length=200),
         severity: Literal["Low", "Medium", "High", "Critical", "none"] | None = None,
-        sort: Literal["time", "score"] = "time",
+        sort: Literal["time", "score", "recent"] = "time",
     ):
         if min_score is not None and max_score is not None and min_score > max_score:
             raise HTTPException(422, "min_score is greater than max_score")
@@ -254,6 +254,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     # --------------------------------------------------------- validation
+    @app.get("/api/reports/{request_id}/evidence", tags=["reports"])
+    def download_report_evidence(request_id: str = Path(pattern=REPORT_ID)):
+        path = service.report_evidence_file(request_id)
+        return Response(path.read_bytes(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
+
+    # --------------------------------------------------------- investigation views
+    @app.get("/api/run", tags=["system"])
+    def run_info():
+        return service.insights.run_info()
+
+    @app.get("/api/flows/{flow_id}", tags=["alerts"])
+    def flow(flow_id: str = Path(pattern=r"^[A-Za-z0-9_.:-]{1,200}$")):
+        found = service.insights.flow(flow_id)
+        if found is None:
+            raise HTTPException(404, f"flow {flow_id} is not in the configured feature file")
+        return found
+
+    @app.get("/api/incidents/{incident_id}/graph", tags=["incidents"])
+    def incident_graph(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1)):
+        return service.insights.incident_graph(incident_id, version)
+
+    @app.get("/api/detection", tags=["dashboard"])
+    def detection():
+        return service.insights.detection_stats()
+
+    @app.get("/api/evaluation", tags=["dashboard"])
+    def evaluation():
+        return service.insights.evaluation()
+
     @app.get("/api/validation", tags=["validation"])
     def validation():
         return service.validation()
