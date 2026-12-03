@@ -64,7 +64,8 @@ def main() -> int:
                   f"  python scripts/run_live_pipeline.py --features data/processed/features_{args.network}.csv.gz "
                   f"--model outputs/malak_random_forest.joblib --out {run}", file=sys.stderr)
             return 2
-        flows = ROOT / "data" / "processed" / f"features_{args.network}.csv.gz"
+        # A copy such as "fox-reviewed" (scripts/demo_reviewed_escalation.py) uses fox's flows.
+        flows = ROOT / "data" / "processed" / f"features_{args.network.split('-')[0]}.csv.gz"
         args.mode = "live"
         env.update(SENTINELAI_MODE="live", SENTINELAI_DB=str(database),
                    SENTINELAI_REPORTS_DIR=str(run / "reports"),
