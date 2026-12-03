@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from sklearn.ensemble import RandomForestClassifier
 
 from sentinelai.contracts.messages import validate_bundle, validate_message
-from sentinelai.detection.agent import DetectionAgent
+from sentinelai.detection.agent import DetectionAgent, load_model_bundle
 from sentinelai.detection.data import FEATURE_COLUMNS, load_feature_tables
 from sentinelai.detection.rules import PROVISIONAL_RULE_THRESHOLDS, apply_rules
 from sentinelai.detection.training import save_model_bundle
@@ -260,6 +260,12 @@ def test_detection_alerts_flow_through_all_four_agents(tmp_path, detection_model
     runtime = table.drop(columns=["label", "label_raw"])                # agents never see labels
     alerts = DetectionAgent(model_path, memory).run(runtime)
     assert alerts and all(a["producer"] == "detection_agent" for a in alerts)
+    # Every flow is scored, so every alert carries its RF score, rule-only alerts included
+    # (their score is simply under the model's threshold).
+    assert all(isinstance(a["rf_score"], float) and 0.0 <= a["rf_score"] <= 1.0 for a in alerts)
+    rules_only = [a for a in alerts if a["detector"] == "rules"]
+    threshold = load_model_bundle(model_path)["threshold"]
+    assert rules_only and all(a["rf_score"] < threshold for a in rules_only)
 
     result = orchestrator.run_once()
     assert result["errors"] == []
