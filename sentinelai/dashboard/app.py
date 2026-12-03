@@ -31,14 +31,12 @@ if "api_client" not in st.session_state:
 api = st.session_state["api_client"]
 
 pages = {
-    "overview": st.Page(overview.render, title="Overview", icon=":material/space_dashboard:", default=True),
-    "alerts": st.Page(alerts.render, title="Alerts", icon=":material/notifications_active:", url_path="alerts"),
-    "incidents": st.Page(incidents.render, title="Incident Investigation", icon=":material/manage_search:",
-                         url_path="incidents"),
-    "frameworks": st.Page(frameworks.render, title="ATT&CK & Kill Chain", icon=":material/account_tree:",
-                          url_path="frameworks"),
-    "reports": st.Page(reports.render, title="Incident Reports", icon=":material/description:", url_path="reports"),
-    "reviews": st.Page(reviews.render, title="Human Review", icon=":material/fact_check:", url_path="reviews"),
+    "overview": st.Page(overview.render, title="Overview", icon="📊", default=True),
+    "alerts": st.Page(alerts.render, title="Alerts", icon="🚨", url_path="alerts"),
+    "incidents": st.Page(incidents.render, title="Incident Investigation", icon="🔎", url_path="incidents"),
+    "frameworks": st.Page(frameworks.render, title="ATT&CK & Kill Chain", icon="🧭", url_path="frameworks"),
+    "reports": st.Page(reports.render, title="Incident Reports", icon="📄", url_path="reports"),
+    "reviews": st.Page(reviews.render, title="Human Review", icon="✅", url_path="reviews"),
 }
 nav.PAGES.update(pages)
 
@@ -52,22 +50,17 @@ with st.sidebar:
         source = health["data_source"]
         source_label = {"fixtures": "Demo fixtures (synthetic)", "agents": "Agent output",
                         "uninitialised": "Not initialised"}.get(source, source)
-        status_rows = [
-            (theme.dot(theme.GOOD, live=True), "API online"),
-            (theme.dot(theme.ACCENT["sky"]), f"Mode: {health['mode']}"),
-            (theme.dot(theme.WARNING if source == "fixtures" else theme.ACCENT["slate"]), source_label),
-        ]
+        theme.html_block(
+            theme.badge("API online", "#22C55E")
+            + theme.badge(f"Mode: {health['mode']}", "#38BDF8")
+            + "<br>" + theme.badge(source_label, "#FBBF24" if source == "fixtures" else "#94A3B8")
+        )
     except ApiError:
-        status_rows = [(theme.dot(theme.CRITICAL), "API offline")]
-    theme.html_block(
-        '<div class="sx-side-card"><div class="sx-side-title">System status</div>'
-        + "".join(f'<div class="sx-side-row">{d}<span>{theme.esc(label)}</span></div>' for d, label in status_rows)
-        + "</div>"
-        f'<div class="sx-side-note">API <code>{theme.esc(api.base_url)}</code><br>'
-        "Advice only: approving a recommendation records a decision and executes nothing.<br>"
-        "No authentication (local prototype).</div>"
-    )
-    if st.button("Refresh data", icon=":material/refresh:"):
+        theme.html_block(theme.badge("API offline", "#EF4444"))
+    theme.html_block(f'<div class="sx-muted" style="margin-top:.5rem">API: {theme.esc(api.base_url)}<br>'
+                     "Advice only: approving a recommendation records a decision and executes nothing."
+                     "<br>No authentication (local prototype).</div>")
+    if st.button("Refresh data"):
         st.rerun()
 
 navigation.run()

@@ -33,7 +33,7 @@ def _submit(assessment: dict, rec: dict, decision: str, comment: str, analyst: s
 
 def _recommendation(assessment: dict, rec: dict, analyst: str) -> None:
     key = f"{assessment['message_id']}-{rec['index']}"
-    with theme.card(f"rec-{key}"):
+    with st.container(border=True):
         c1, c2 = st.columns([4, 1.4])
         with c1:
             theme.html_block(
@@ -43,19 +43,18 @@ def _recommendation(assessment: dict, rec: dict, analyst: str) -> None:
                 + theme.chip(rec["recommendation_ref"])
             )
         with c2:
-            theme.html_block("<div style='text-align:right'>" + theme.decision_badge(rec["review_decision"])
-                             + theme.badge("Needs human approval", theme.ACCENT["slate"]) + "</div>")
+            theme.html_block(theme.decision_badge(rec["review_decision"])
+                             + theme.badge("Needs human approval", "#94A3B8"))
             if rec["review"]:
                 r = rec["review"]
-                theme.html_block(f"<div class='sx-muted' style='text-align:right'>"
-                                 f"{theme.esc(theme.fmt_ts(r['reviewed_at']))}"
+                theme.html_block(f"<div class='sx-muted'>{theme.esc(theme.fmt_ts(r['reviewed_at']))}"
                                  f"{' · ' + theme.esc(r['analyst']) if r['analyst'] else ''}</div>")
         with st.form(f"rv-form-{key}", clear_on_submit=True, border=False):
             comment = st.text_area("Analyst comment (optional)", key=f"rv-comment-{key}", height=70,
                                    max_chars=2000, placeholder="Why you approve or reject this advice")
-            b1, b2, _ = st.columns([1, 1, 3])
-            approve = b1.form_submit_button("Approve", type="primary", icon=":material/check:", width="stretch")
-            reject = b2.form_submit_button("Reject", icon=":material/close:", width="stretch")
+            b1, b2, _ = st.columns([1, 1, 4])
+            approve = b1.form_submit_button("Approve", type="primary")
+            reject = b2.form_submit_button("Reject")
         if approve or reject:
             _submit(assessment, rec, "approved" if approve else "rejected", comment, analyst)
             st.rerun()
@@ -65,7 +64,7 @@ def render() -> None:
     sys_info = system()
     theme.header("Human Review",
                  "Approve or reject each defensive recommendation. A decision is only recorded; "
-                 "SentinelAI never carries out an action.", eyebrow="Human in the loop")
+                 "SentinelAI never carries out an action.")
     theme.demo_banner(sys_info)
     if flash := st.session_state.pop("rv-flash", None):
         (st.success if flash[0] == "success" else st.error)(flash[1])
@@ -91,16 +90,15 @@ def render() -> None:
                                            for a in assessments if a["message_id"] == i))
         a = next(x for x in assessments if x["message_id"] == pick)
 
-        with theme.row(f"assessment-{a['message_id']}", a["severity"]):
+        with st.container(border=True):
             rs = a["review_summary"]
             theme.html_block(
-                f"<div class='sx-row-title'><span class='sx-row-id'>{theme.esc(a['incident_id'])}</span>"
-                f"<span class='sx-row-ver'>v{a['incident_version']}</span><span class='sx-muted'>latest version · "
-                f"assessment {theme.esc(a['message_id'])}</span></div>"
+                f"<b>{theme.esc(a['incident_id'])}</b> <span class='sx-muted'>· incident version "
+                f"{a['incident_version']} (latest) · assessment {theme.esc(a['message_id'])}</span><br>"
                 + theme.severity_badge(a["severity"])
-                + theme.badge(f"Policy: {a['policy_rule_id']}", theme.ACCENT["sky"])
+                + theme.badge(f"Policy: {a['policy_rule_id']}", "#38BDF8")
                 + theme.badge(f"{rs['pending']} pending · {rs['approved']} approved · {rs['rejected']} rejected",
-                              theme.DECISION_COLORS["pending"])
+                              "#FBBF24")
             )
             theme.html_block("<div class='sx-muted' style='margin-top:.35rem'>Severity reasons: "
                              + theme.esc(" · ".join(a["severity_reasons"])) + "</div>"

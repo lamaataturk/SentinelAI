@@ -7,8 +7,8 @@ from sentinelai.dashboard import theme
 from sentinelai.dashboard.views.common import fetch, incident_picker, system
 
 LEGEND = (
-    "<div class='sx-card' style='height:auto;margin-bottom:.4rem'>"
-    "<div class='sx-row-label'>How to read this page</div>"
+    "<div class='sx-card' style='height:auto'>"
+    "<b>How to read this page</b>"
     "<div class='sx-kv' style='margin-top:.5rem'>"
     "<dt>Observation</dt><dd>What a detector recorded: an alert, flow, rule hit or log line (evidence chips).</dd>"
     "<dt>Hypothesis</dt><dd>What the Investigation Agent infers from those observations: a <i>possible</i> "
@@ -23,27 +23,26 @@ def _attack_link(url) -> str:
     if not isinstance(url, str) or not url.startswith("https://"):
         return ""
     return (f" <a href='{theme.esc(url)}' target='_blank' rel='noopener noreferrer' "
-            "style='font-size:.75rem;white-space:nowrap'>ATT&amp;CK page ↗</a>")
+            "style='font-size:.75rem'>ATT&amp;CK page ↗</a>")
 
 
 def _kill_chain(stages: list[dict]) -> str:
     cells = []
     for s in stages:
-        color = theme.SUPPORT_COLORS.get(s["support"], theme.NEUTRAL)
+        color = theme.SUPPORT_COLORS.get(s["support"], "#1E293B")
         filled = s["support"] in ("strong", "weak")
-        style = (f"--c:{color};background:linear-gradient(180deg,{color}26,{color}0A);border-color:{color}88"
-                 if filled else f"--c:{theme.NEUTRAL}")
+        background = f"{color}22" if filled else "rgba(17,26,46,.6)"
+        border = f"{color}" if filled else "#22314F"
         label = {"strong": "Possible · strong support", "weak": "Possible · weak support",
                  "unmapped": "Unmapped", "no_hypothesis": "No hypothesis"}[s["support"]]
-        state_color = "color-mix(in srgb, var(--c) 55%, #fff)" if filled else "var(--sx-faint)"
         cells.append(
-            f"<div class='sx-kc-stage{' sx-kc-on' if filled else ''}' style='{style}' "
-            f"title='Stage {theme.esc(s['order'] or '')}'>"
-            f"<div class='sx-kc-order'>{theme.esc(s['order'] or '')}</div>"
+            f"<div class='sx-kc-stage' style='background:{background};border-color:{border}'>"
+            f"<div class='sx-kc-order'>Stage {theme.esc(s['order'] or '')}</div>"
             f"<div class='sx-kc-name'>{theme.esc(s['name'])}</div>"
-            f"<div class='sx-kc-state' style='color:{state_color}'>{theme.dot(color) if filled else ''}"
+            f"<div style='color:{color if filled else '#64748B'};font-size:.74rem;font-weight:600'>"
             f"{theme.esc(label)}</div>"
-            f"<div class='sx-kc-evidence'>{len(s['evidence'])} evidence ref(s)</div></div>"
+            f"<div class='sx-muted' style='font-size:.7rem;margin-top:.25rem'>"
+            f"{len(s['evidence'])} evidence ref(s)</div></div>"
         )
     return f"<div class='sx-kc'>{''.join(cells)}</div>"
 
@@ -51,8 +50,7 @@ def _kill_chain(stages: list[dict]) -> str:
 def render() -> None:
     sys_info = system()
     theme.header("MITRE ATT&CK & Cyber Kill Chain",
-                 "Possible techniques and attack stages, with the evidence behind each one.",
-                 eyebrow="Threat frameworks")
+                 "Possible techniques and attack stages, with the evidence behind each one.")
     theme.demo_banner(sys_info)
 
     incidents = fetch("/api/incidents")["items"]
@@ -85,18 +83,18 @@ def render() -> None:
     for group, title in ((strong, "Strong support"), (weak, "Weak support or unmapped")):
         if not group:
             continue
-        theme.html_block(f"<div class='sx-row-label' style='margin-top:.4rem'>{theme.esc(title)}</div>")
+        st.markdown(f"**{title}**")
         cols = st.columns(2)
         for n, t in enumerate(group):
             with cols[n % 2]:
-                with theme.card(f"tech-{'strong' if group is strong else 'other'}-{n}"):
+                with st.container(border=True):
                     link = _attack_link(t.get("reference_url"))
                     stages = ", ".join(s.replace("_", " ").title() for s in t["possible_stages"]) or "none listed"
                     theme.html_block(
                         f"<div class='sx-rec-action'>Possible {theme.esc(t['technique_id'])} · "
                         f"{theme.esc(t['name'])}{link}</div>"
                         + theme.support_badge(t["support"])
-                        + "".join(theme.badge(f"Tactic: {x}", theme.ACCENT["violet"]) for x in t["tactics"])
+                        + "".join(theme.badge(f"Tactic: {x}", "#818CF8") for x in t["tactics"])
                         + f"<div class='sx-muted' style='margin:.3rem 0'>Kill Chain stages this technique may "
                           f"point to (O-1 knowledge base): {theme.esc(stages)}</div>"
                         + "".join(theme.ref_chip(e) for e in t["evidence"])
