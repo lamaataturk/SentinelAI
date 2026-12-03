@@ -10,28 +10,10 @@ toolbarMode = "viewer"     # hide developer/deploy menu entries
 [browser]
 gatherUsageStats = false  # do not send usage data to Streamlit
 
-# Colours match the tokens in sentinelai/dashboard/theme.py (CSS) and charts.py (Altair).
 [theme]
 base = "dark"
-primaryColor = "#4C8DF6"
-backgroundColor = "#080D1A"
-secondaryBackgroundColor = "#111A2F"
-textColor = "#E6EDF7"
-linkColor = "#7DB3FF"
-borderColor = "#1E2A44"
-dataframeBorderColor = "#1E2A44"
-dataframeHeaderBackgroundColor = "#131D33"
-dataframeHeaderTextColor = "#8FA0BC"
-showWidgetBorder = true
-baseRadius = "10px"
-buttonRadius = "9px"
+primaryColor = "#3B82F6"
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#111A2E"
+textColor = "#E2E8F0"
 font = "sans serif"
-headingFontWeights = [700, 650, 650, 600, 600, 600]
-codeBackgroundColor = "#0C1426"
-# Validated categorical order (dark steps), same as charts.SERIES.
-chartCategoricalColors = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"]
-
-[theme.sidebar]
-backgroundColor = "#0A1122"
-secondaryBackgroundColor = "#111A2F"
-borderColor = "#1A2540"

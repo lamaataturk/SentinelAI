@@ -25,24 +25,24 @@ def _for_display(markdown: str) -> str:
 def _validation_panel(v: dict) -> None:
     theme.section("Evidence validation (EvidenceValidator, run now)")
     c1, c2 = st.columns([2, 3])
-    with c1, theme.card("validation"):
+    with c1:
         theme.kv([
-            ("Stored messages", theme.badge("passed", theme.GOOD) if v["valid"]
-             else theme.badge("failed", theme.CRITICAL)),
+            ("Stored messages", theme.badge("passed", "#22C55E") if v["valid"]
+             else theme.badge("failed", "#EF4444")),
             ("Messages checked", theme.esc(v["messages_checked"])),
             ("Scope", theme.esc(v["scope"])),
-            ("Flow references", theme.badge(f"checked ({v['flow_ids_available']} flow IDs)", theme.GOOD)
-             if v["flow_references_checked"] else theme.badge("not checked: no flow file", theme.NEUTRAL)),
-            ("Rule definitions", theme.badge("not verified", theme.ACCENT["slate"])),
+            ("Flow references", theme.badge(f"checked ({v['flow_ids_available']} flow IDs)", "#22C55E")
+             if v["flow_references_checked"] else theme.badge("not checked: no flow file", "#64748B")),
+            ("Rule definitions", theme.badge("not verified", "#94A3B8")),
         ], raw=True)
         if v["errors"]:
-            theme.html_block("<div class='sx-row-label' style='margin-top:.6rem'>Problems found</div>")
+            st.markdown("**Problems found**")
             for e in v["errors"]:
-                theme.html_block(f"<div class='sx-rec' style='border-left-color:{theme.CRITICAL}'>{theme.esc(e)}</div>")
-    with c2, theme.card("limitations"):
-        theme.html_block("<div class='sx-row-label'>Limitations</div>")
+                theme.html_block(f"<div class='sx-rec' style='border-color:#EF444488'>{theme.esc(e)}</div>")
+    with c2:
+        st.markdown("**Limitations**")
         for text in v["limitations"]:
-            theme.html_block(f"<div class='sx-rec' style='border-left-color:{theme.NEUTRAL}'>{theme.esc(text)}</div>")
+            theme.html_block(f"<div class='sx-muted'>• {theme.esc(text)}</div>")
 
 
 def _generate(sys_info: dict, reports: list[dict]) -> None:
@@ -58,7 +58,7 @@ def _generate(sys_info: dict, reports: list[dict]) -> None:
         pick = st.selectbox("Assessment", list(labels), format_func=labels.get, key="rep-gen-pick")
         st.caption("Reuses the stored ReportRequest for this assessment if there is one; otherwise records a new "
                    "ReportRequest from the analyst. The Reporting Agent refuses if evidence validation fails.")
-        if st.button("Generate report", type="primary", icon=":material/auto_awesome:"):
+        if st.button("Generate report", type="primary"):
             try:
                 _, report = client().post("/api/reports", {"assessment_id": pick})
                 st.session_state["report_id"] = report["request_id"]
@@ -70,7 +70,7 @@ def _generate(sys_info: dict, reports: list[dict]) -> None:
 
 def render() -> None:
     sys_info = system()
-    theme.header("Incident Reports", "Markdown reports written by the Reporting Agent (L-4).", eyebrow="Reporting")
+    theme.header("Incident Reports", "Markdown reports written by the Reporting Agent (L-4).")
     theme.demo_banner(sys_info)
     if flash := st.session_state.pop("rep-flash", None):
         st.success(flash)
@@ -95,12 +95,10 @@ def render() -> None:
     with c1:
         theme.html_block(
             theme.severity_badge(report["severity"])
-            + theme.badge(f"Incident {report['incident_id']}", theme.ACCENT["violet"])
-            + theme.badge(f"Assessment {report['assessment_id']} (v{report['assessment_incident_version']})",
-                          theme.ACCENT["sky"])
-            + (theme.badge("Demo fixtures", theme.WARNING) if report["is_demo_data"]
-               else theme.badge("Agent output", theme.ACCENT["slate"]))
-            + ("" if report["is_current"] else theme.badge("Older incident version", theme.SERIOUS))
+            + theme.badge(f"Incident {report['incident_id']}", "#818CF8")
+            + theme.badge(f"Assessment {report['assessment_id']} (v{report['assessment_incident_version']})", "#38BDF8")
+            + (theme.badge("Demo fixtures", "#FBBF24") if report["is_demo_data"] else theme.badge("Agent output", "#94A3B8"))
+            + ("" if report["is_current"] else theme.badge("Older incident version", "#F97316"))
         )
         st.caption(f"Requested {theme.fmt_ts(report['requested_at'])} by {report['requested_by']} "
                    f"({report['reason']}) · generated {theme.fmt_ts(report['generated_at']) or 'not yet'}")
@@ -109,8 +107,7 @@ def render() -> None:
             try:
                 data = client().download(f"/api/reports/{request_id}/download")
                 st.download_button("Download Markdown", data=data, file_name=f"{request_id}.md",
-                                   mime="text/markdown", type="primary", icon=":material/download:",
-                                   width="stretch")
+                                   mime="text/markdown", type="primary")
             except ApiError as exc:
                 theme.banner(f"Download unavailable: {exc.detail}", "error")
 
