@@ -146,12 +146,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         q: str | None = Query(None, max_length=200),
         limit: int = Query(500, ge=1, le=5000),
         offset: int = Query(0, ge=0),
+        kind: str | None = Query(None, max_length=200),
+        severity: Literal["Low", "Medium", "High", "Critical", "none"] | None = None,
+        sort: Literal["time", "score", "recent"] = "time",
     ):
         if min_score is not None and max_score is not None and min_score > max_score:
             raise HTTPException(422, "min_score is greater than max_score")
         return service.list_alerts(detector=detector, network=network, ids_source=ids_source, ip=ip,
                                    rule=rule, incident_id=incident_id, min_score=min_score,
-                                   max_score=max_score, has_score=has_score, q=q, limit=limit, offset=offset)
+                                   max_score=max_score, has_score=has_score, q=q, limit=limit, offset=offset,
+                                   kind=kind, severity=severity, sort=sort)
 
     @app.get("/api/alerts/{alert_id}", tags=["alerts"])
     def alert(alert_id: str = Path(pattern=ALERT_ID)):
@@ -163,34 +167,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return service.list_incidents()
 
     @app.get("/api/incidents/{incident_id}", tags=["incidents"])
-    def incident(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1)):
-        return service.get_incident(incident_id, version)
+    def incident(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1),
+                 compact: bool = False):
+        return service.get_incident(incident_id, version, compact=compact)
 
     @app.get("/api/incidents/{incident_id}/versions", tags=["incidents"])
     def incident_versions(incident_id: str = Path(pattern=INCIDENT_ID)):
         return service.incident_versions(incident_id)
 
     @app.get("/api/incidents/{incident_id}/alerts", tags=["incidents"])
-    def incident_alerts(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1)):
-        return service.incident_alerts(incident_id, version)
+    def incident_alerts(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1),
+                        limit: int | None = Query(None, ge=1, le=5000), offset: int = Query(0, ge=0),
+                        sort: Literal["time", "score"] = "time",
+                        detector: Literal[tuple(sorted(DETECTORS))] | None = None,
+                        kind: str | None = Query(None, max_length=200)):
+        return service.incident_alerts(incident_id, version, limit=limit, offset=offset, sort=sort,
+                                       detector=detector, kind=kind)
 
     @app.get("/api/incidents/{incident_id}/timeline", tags=["incidents"])
-    def incident_timeline(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1)):
-        return service.incident_timeline(incident_id, version)
+    def incident_timeline(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1),
+                          max_events: int | None = Query(None, ge=1, le=5000)):
+        return service.incident_timeline(incident_id, version, max_events=max_events)
 
     @app.get("/api/incidents/{incident_id}/frameworks", tags=["incidents"])
-    def incident_frameworks(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1)):
-        return service.incident_frameworks(incident_id, version)
+    def incident_frameworks(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1),
+                            max_evidence: int | None = Query(None, ge=1, le=5000)):
+        return service.incident_frameworks(incident_id, version, max_evidence=max_evidence)
 
     @app.get("/api/incidents/{incident_id}/assessments", tags=["incidents"])
-    def incident_assessments(incident_id: str = Path(pattern=INCIDENT_ID)):
+    def incident_assessments(incident_id: str = Path(pattern=INCIDENT_ID),
+                             max_refs: int | None = Query(None, ge=1, le=5000)):
         service.incident_versions(incident_id)  # 404 if the incident does not exist
-        return service.list_assessments(incident_id=incident_id)
+        return service.list_assessments(incident_id=incident_id, max_refs=max_refs)
 
     # --------------------------------------------------------- assessments
     @app.get("/api/assessments", tags=["assessments"])
-    def assessments(incident_id: str | None = Query(None, pattern=INCIDENT_ID), current_only: bool = False):
-        return service.list_assessments(incident_id=incident_id, current_only=current_only)
+    def assessments(incident_id: str | None = Query(None, pattern=INCIDENT_ID), current_only: bool = False,
+                    max_refs: int | None = Query(None, ge=1, le=5000)):
+        return service.list_assessments(incident_id=incident_id, current_only=current_only, max_refs=max_refs)
 
     @app.get("/api/assessments/{assessment_id}", tags=["assessments"])
     def assessment(assessment_id: str = Path(pattern=ASSESSMENT_ID)):
@@ -240,6 +254,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     # --------------------------------------------------------- validation
+    @app.get("/api/reports/{request_id}/evidence", tags=["reports"])
+    def download_report_evidence(request_id: str = Path(pattern=REPORT_ID)):
+        path = service.report_evidence_file(request_id)
+        return Response(path.read_bytes(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
+
+    # --------------------------------------------------------- investigation views
+    @app.get("/api/run", tags=["system"])
+    def run_info():
+        return service.insights.run_info()
+
+    @app.get("/api/flows/{flow_id}", tags=["alerts"])
+    def flow(flow_id: str = Path(pattern=r"^[A-Za-z0-9_.:-]{1,200}$")):
+        found = service.insights.flow(flow_id)
+        if found is None:
+            raise HTTPException(404, f"flow {flow_id} is not in the configured feature file")
+        return found
+
+    @app.get("/api/incidents/{incident_id}/graph", tags=["incidents"])
+    def incident_graph(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1)):
+        return service.insights.incident_graph(incident_id, version)
+
+    @app.get("/api/detection", tags=["dashboard"])
+    def detection():
+        return service.insights.detection_stats()
+
+    @app.get("/api/evaluation", tags=["dashboard"])
+    def evaluation():
+        return service.insights.evaluation()
+
     @app.get("/api/validation", tags=["validation"])
     def validation():
         return service.validation()

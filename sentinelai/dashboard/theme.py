@@ -10,16 +10,17 @@ import html
 import streamlit as st
 
 SEVERITY_COLORS = {
-    "Critical": "#991B1B",
-    "High": "#EF4444",
-    "Medium": "#F97316",
-    "Low": "#22C55E",
-    "Unassessed": "#6B7280",
-    None: "#6B7280",
+    "Critical": "#DC2626",
+    "High": "#F97316",
+    "Medium": "#EAB308",
+    "Low": "#7C8AA0",
+    "Unassessed": "#475569",
+    None: "#475569",
 }
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Unassessed"]
-SUPPORT_COLORS = {"strong": "#38BDF8", "weak": "#FBBF24", "unmapped": "#64748B", "no_hypothesis": "#1E293B"}
-DECISION_COLORS = {"approved": "#22C55E", "rejected": "#EF4444", "pending": "#FBBF24"}
+SUPPORT_COLORS = {"strong": "#22D3EE", "weak": "#EAB308", "unmapped": "#64748B", "no_hypothesis": "#1F2937",
+                  "reviewed": "#A78BFA", "not mapped": "#475569"}
+DECISION_COLORS = {"approved": "#22C55E", "rejected": "#EF4444", "pending": "#EAB308"}
 REF_STATUS = {
     "resolved": ("#22C55E", "resolved"),
     "missing": ("#EF4444", "missing"),
@@ -27,72 +28,89 @@ REF_STATUS = {
     "not_checked": ("#64748B", "not checked"),
     "not_verified": ("#94A3B8", "rule not verified"),
 }
-CHART_COLORS = ["#38BDF8", "#818CF8", "#34D399", "#F472B6", "#FBBF24", "#A78BFA"]
+# Restrained: blues and greys for data, colour only where it carries meaning.
+CHART_COLORS = ["#22D3EE", "#3B82F6", "#94A3B8", "#6366F1", "#0EA5E9", "#475569", "#A5B4FC"]
+METHOD_COLORS = {"hybrid": "#22D3EE", "rf": "#3B82F6", "rules": "#94A3B8", "ids": "#A78BFA"}
 
 CSS = """
 <style>
 :root {
-  --sx-bg: #0B1220; --sx-panel: #111A2E; --sx-panel-2: #16223A; --sx-border: #22314F;
-  --sx-text: #E2E8F0; --sx-muted: #94A3B8; --sx-accent: #38BDF8;
+  --sx-bg: #0A0F1A; --sx-panel: #0F1622; --sx-panel-2: #141C2A; --sx-border: #1E293B;
+  --sx-text: #E5E7EB; --sx-muted: #8B95A7; --sx-accent: #22D3EE; --sx-blue: #3B82F6;
 }
-html, body, [class*="css"] { font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
-.block-container { padding-top: 1.6rem; padding-bottom: 3rem; max-width: 1400px; }
-[data-testid="stSidebar"] { background: linear-gradient(180deg, #0A1020 0%, #0E1729 100%);
-  border-right: 1px solid var(--sx-border); }
+html, body, [class*="css"] { font-family: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+.block-container { padding-top: 1.4rem; padding-bottom: 3rem; max-width: 1440px; }
+[data-testid="stSidebar"] { background: #090D16; border-right: 1px solid var(--sx-border); }
 h1, h2, h3 { letter-spacing: -0.01em; }
-.sx-brand { display:flex; align-items:center; gap:.6rem; margin:.2rem 0 1rem 0; }
-.sx-brand-logo { width:38px; height:38px; border-radius:10px; display:flex; align-items:center;
-  justify-content:center; font-weight:800; color:#0B1220;
-  background: linear-gradient(135deg, #38BDF8, #6366F1); }
-.sx-brand-name { font-size:1.15rem; font-weight:700; color:var(--sx-text); line-height:1.1; }
-.sx-brand-sub { font-size:.72rem; color:var(--sx-muted); text-transform:uppercase; letter-spacing:.08em; }
-.sx-header { margin-bottom: 1rem; }
-.sx-header h1 { font-size:1.65rem; margin:0; color:var(--sx-text); }
-.sx-header p { color:var(--sx-muted); margin:.25rem 0 0 0; font-size:.92rem; }
-.sx-card { background:var(--sx-panel); border:1px solid var(--sx-border); border-radius:12px;
-  padding:1rem 1.1rem; height:100%; }
-.sx-metric-label { color:var(--sx-muted); font-size:.75rem; text-transform:uppercase; letter-spacing:.07em; }
-.sx-metric-value { color:var(--sx-text); font-size:1.9rem; font-weight:700; margin-top:.15rem; }
-.sx-metric-note { color:var(--sx-muted); font-size:.78rem; margin-top:.1rem; }
-.sx-accent-bar { height:3px; border-radius:3px; margin-bottom:.7rem; }
-.sx-badge { display:inline-block; padding:.12rem .55rem; border-radius:999px; font-size:.74rem;
+.sx-header { margin-bottom: .9rem; padding-bottom:.7rem; border-bottom:1px solid var(--sx-border); }
+.sx-header h1 { font-size:1.45rem; font-weight:650; margin:0; color:var(--sx-text); }
+.sx-header p { color:var(--sx-muted); margin:.2rem 0 0 0; font-size:.88rem; }
+.sx-card { background:var(--sx-panel); border:1px solid var(--sx-border); border-radius:6px;
+  padding:.85rem 1rem; height:100%; }
+.sx-metric-label { color:var(--sx-muted); font-size:.7rem; text-transform:uppercase; letter-spacing:.08em; }
+.sx-metric-value { color:var(--sx-text); font-size:1.6rem; font-weight:650; margin-top:.1rem;
+  font-variant-numeric: tabular-nums; }
+.sx-metric-note { color:var(--sx-muted); font-size:.76rem; margin-top:.1rem; }
+.sx-accent-bar { height:2px; border-radius:1px; margin-bottom:.6rem; }
+.sx-badge { display:inline-block; padding:.08rem .5rem; border-radius:4px; font-size:.72rem;
   font-weight:600; border:1px solid; margin:0 .25rem .2rem 0; white-space:nowrap; }
-.sx-chip { display:inline-block; padding:.1rem .45rem; border-radius:6px; font-size:.74rem;
-  font-family: Consolas, "Cascadia Mono", monospace; background:#0E1729; border:1px solid var(--sx-border);
-  color:var(--sx-text); margin:0 .25rem .25rem 0; }
-.sx-banner { border-radius:10px; padding:.65rem .9rem; margin-bottom:1rem; font-size:.88rem;
-  border:1px solid; }
-.sx-banner-demo { background:rgba(251,191,36,.08); border-color:rgba(251,191,36,.45); color:#FDE68A; }
-.sx-banner-info { background:rgba(56,189,248,.07); border-color:rgba(56,189,248,.35); color:#BAE6FD; }
+.sx-chip { display:inline-block; padding:.05rem .4rem; border-radius:4px; font-size:.72rem;
+  font-family: "Cascadia Mono", Consolas, monospace; background:#0B111B; border:1px solid var(--sx-border);
+  color:#CBD5E1; margin:0 .25rem .25rem 0; }
+.sx-banner { border-radius:6px; padding:.55rem .85rem; margin-bottom:.9rem; font-size:.86rem; border:1px solid; }
+.sx-banner-demo { background:rgba(234,179,8,.07); border-color:rgba(234,179,8,.4); color:#FDE68A; }
+.sx-banner-info { background:rgba(59,130,246,.07); border-color:rgba(59,130,246,.35); color:#BFDBFE; }
+.sx-banner-warn { background:rgba(249,115,22,.07); border-color:rgba(249,115,22,.4); color:#FED7AA; }
 .sx-banner-error { background:rgba(239,68,68,.08); border-color:rgba(239,68,68,.45); color:#FECACA; }
-.sx-section { color:var(--sx-text); font-size:1.02rem; font-weight:650; margin:1.2rem 0 .55rem 0;
-  padding-left:.55rem; border-left:3px solid var(--sx-accent); }
-.sx-muted { color:var(--sx-muted); font-size:.85rem; }
-.sx-empty { text-align:center; padding:1.6rem 1rem; color:var(--sx-muted); border:1px dashed var(--sx-border);
-  border-radius:12px; background:rgba(17,26,46,.5); }
-.sx-kc { display:grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap:.45rem; }
-.sx-kc-stage { border-radius:10px; padding:.6rem .55rem; border:1px solid var(--sx-border); min-height:108px; }
-.sx-kc-order { font-size:.68rem; color:var(--sx-muted); }
-.sx-kc-name { font-size:.84rem; font-weight:650; color:var(--sx-text); margin:.1rem 0 .35rem 0; }
-.sx-tl { position:relative; margin-left:.4rem; padding-left:1.1rem; border-left:2px solid var(--sx-border); }
-.sx-tl-item { position:relative; margin-bottom:.85rem; }
-.sx-tl-dot { position:absolute; left:-1.48rem; top:.3rem; width:.7rem; height:.7rem; border-radius:50%;
-  background:var(--sx-accent); box-shadow:0 0 0 3px #0B1220; }
-.sx-tl-time { color:var(--sx-muted); font-size:.74rem; font-family: Consolas, monospace; }
-.sx-tl-text { color:var(--sx-text); font-size:.9rem; }
-.sx-kv { display:grid; grid-template-columns: 160px 1fr; gap:.3rem .8rem; font-size:.86rem; }
+.sx-section { color:var(--sx-muted); font-size:.74rem; font-weight:650; text-transform:uppercase;
+  letter-spacing:.09em; margin:1.3rem 0 .5rem 0; }
+.sx-muted { color:var(--sx-muted); font-size:.84rem; }
+.sx-empty { text-align:center; padding:1.4rem 1rem; color:var(--sx-muted); border:1px dashed var(--sx-border);
+  border-radius:6px; background:rgba(15,22,34,.6); }
+.sx-kc { display:grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap:.4rem; margin-bottom:.4rem; }
+.sx-kc-stage { border-radius:6px; padding:.55rem .55rem; border:1px solid var(--sx-border); min-height:104px; }
+.sx-kc-order { font-size:.66rem; color:var(--sx-muted); }
+.sx-kc-name { font-size:.82rem; font-weight:650; color:var(--sx-text); margin:.1rem 0 .35rem 0; }
+.sx-tl { position:relative; margin-left:.4rem; padding-left:1.1rem; border-left:1px solid var(--sx-border); }
+.sx-tl-item { position:relative; margin-bottom:.8rem; }
+.sx-tl-dot { position:absolute; left:-1.43rem; top:.32rem; width:.6rem; height:.6rem; border-radius:50%;
+  background:var(--sx-accent); box-shadow:0 0 0 3px var(--sx-bg); }
+.sx-tl-time { color:var(--sx-muted); font-size:.72rem; font-family: "Cascadia Mono", Consolas, monospace; }
+.sx-tl-text { color:var(--sx-text); font-size:.88rem; }
+.sx-kv { display:grid; grid-template-columns: 170px 1fr; gap:.28rem .8rem; font-size:.85rem; }
 .sx-kv dt { color:var(--sx-muted); } .sx-kv dd { margin:0; color:var(--sx-text); word-break:break-word; }
-.sx-rec { background:var(--sx-panel-2); border:1px solid var(--sx-border); border-radius:10px;
-  padding:.8rem .95rem; margin-bottom:.4rem; }
+.sx-rec { background:var(--sx-panel-2); border:1px solid var(--sx-border); border-radius:6px;
+  padding:.7rem .85rem; margin-bottom:.4rem; }
 .sx-rec-action { font-weight:650; color:var(--sx-text); }
-.sx-rec-reason { color:var(--sx-muted); font-size:.86rem; margin-top:.2rem; }
-.st-key-report-view h1 { font-size:1.55rem !important; }
-.st-key-report-view h2 { font-size:1.15rem !important; color:#BAE6FD; border-bottom:1px solid var(--sx-border);
+.sx-rec-reason { color:var(--sx-muted); font-size:.85rem; margin-top:.2rem; }
+.st-key-report-view h1 { font-size:1.45rem !important; }
+.st-key-report-view h2 { font-size:1.08rem !important; color:#BFDBFE; border-bottom:1px solid var(--sx-border);
   padding-bottom:.2rem; margin-top:1.1rem; }
-.st-key-report-view h3 { font-size:.98rem !important; color:#C7D2FE; }
-.st-key-report-view p, .st-key-report-view li { font-size:.9rem; }
-.sx-kc { margin-bottom:.4rem; }
-@media (max-width: 900px) { .sx-kc { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+.st-key-report-view h3 { font-size:.96rem !important; color:#C7D2FE; }
+.st-key-report-view p, .st-key-report-view li { font-size:.88rem; }
+.sx-flow { display:flex; align-items:stretch; gap:0; margin:.2rem 0 .6rem 0; border:1px solid var(--sx-border);
+  border-radius:6px; background:var(--sx-panel); }
+.sx-flow-step { flex:1 1 0; padding:.7rem .85rem; min-width:0; }
+.sx-flow-arrow { align-self:center; color:#334155; font-size:1.05rem; }
+.sx-flow-num { font-size:.66rem; color:var(--sx-muted); text-transform:uppercase; letter-spacing:.08em; }
+.sx-flow-name { font-size:.86rem; font-weight:600; color:var(--sx-text); margin:.1rem 0 .25rem 0; }
+.sx-flow-value { font-size:1.35rem; font-weight:650; font-variant-numeric: tabular-nums; }
+.sx-flow-note { color:var(--sx-muted); font-size:.74rem; margin-top:.15rem; }
+.sx-run { display:flex; flex-wrap:wrap; gap:.4rem 1.6rem; font-size:.8rem; color:var(--sx-muted);
+  padding:.55rem .85rem; border:1px solid var(--sx-border); border-radius:6px; background:var(--sx-panel);
+  margin-bottom:.9rem; }
+.sx-run b { color:var(--sx-text); font-weight:600; }
+.sx-step { border:1px solid var(--sx-border); border-left:3px solid var(--sx-border); border-radius:6px;
+  background:var(--sx-panel); padding:.6rem .85rem; margin-bottom:.45rem; }
+.sx-step-head { display:flex; justify-content:space-between; gap:1rem; align-items:baseline; }
+.sx-step-title { font-weight:650; color:var(--sx-text); font-size:.92rem; }
+.sx-step-time { color:var(--sx-muted); font-size:.74rem; font-family:"Cascadia Mono", Consolas, monospace;
+  white-space:nowrap; }
+.sx-step-body { color:var(--sx-muted); font-size:.8rem; margin-top:.25rem; }
+.sx-q { font-size:.7rem; color:var(--sx-muted); text-transform:uppercase; letter-spacing:.08em; }
+.sx-a { font-size:.92rem; color:var(--sx-text); margin:.1rem 0 .6rem 0; }
+@media (max-width: 900px) { .sx-kc { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .sx-flow { flex-direction:column; } .sx-flow-arrow { transform:rotate(90deg); } }
 </style>
 """
 
@@ -155,6 +173,50 @@ def metric(label: str, value, note: str = "", color: str = "#38BDF8") -> None:
         f'<div class="sx-metric-label">{esc(label)}</div><div class="sx-metric-value">{esc(value)}</div>'
         + (f'<div class="sx-metric-note">{esc(note)}</div>' if note else "") + "</div>"
     )
+
+
+def flow(steps: list[tuple[str, str, str, str, str]]) -> None:
+    """Steps joined by arrows; each step is (number, name, value, note, colour)."""
+    cards = [f'<div class="sx-flow-step"><div class="sx-flow-num">{esc(num)}</div>'
+             f'<div class="sx-flow-name">{esc(name)}</div>'
+             f'<div class="sx-flow-value" style="color:{color}">{esc(value)}</div>'
+             f'<div class="sx-flow-note">{esc(note)}</div></div>' for num, name, value, note, color in steps]
+    html_block('<div class="sx-flow">' + '<div class="sx-flow-arrow">→</div>'.join(cards) + "</div>")
+
+
+def utc_axis(field: str, title: str):
+    """Time axis in UTC, as the labels say (Vega-Lite would otherwise show the viewer's local time)."""
+    import altair as alt
+    return alt.X(field, title=title, scale=alt.Scale(type="utc"),
+                 axis=alt.Axis(format="%m-%d %H:%M", labelAngle=0, labelOverlap=True))
+
+
+def run_bar(run: dict | None) -> None:
+    """Which data is on screen: run, network(s), freshness, flows processed."""
+    if not run:
+        return
+    na = "Not available"
+    items = [
+        ("Data", "Demo fixtures (synthetic)" if run.get("is_demo_data") else
+         ("Agent output" if run.get("data_source") == "agents" else run.get("data_source") or na)),
+        ("Run", run.get("run_id") or na),
+        ("Network", ", ".join(run.get("networks") or []) or na),
+        ("Flows processed", f"{run['flows_processed']:,}" if run.get("flows_processed") else na),
+        ("Last agent message", fmt_ts(run.get("last_message_at")) or na),
+    ]
+    html_block('<div class="sx-run">' + "".join(f"<span>{esc(k)} <b>{esc(v)}</b></span>" for k, v in items)
+               + "</div>")
+
+
+def step(title: str, time: str, body: str, color: str = "#1E293B") -> str:
+    """One story step; body is trusted HTML built by the caller from escaped parts."""
+    return (f'<div class="sx-step" style="border-left-color:{color}"><div class="sx-step-head">'
+            f'<span class="sx-step-title">{esc(title)}</span><span class="sx-step-time">{esc(time)}</span></div>'
+            f'<div class="sx-step-body">{body}</div></div>')
+
+
+def qa(question: str, answer_html: str) -> None:
+    html_block(f'<div class="sx-q">{esc(question)}</div><div class="sx-a">{answer_html}</div>')
 
 
 def banner(text: str, kind: str = "info") -> None:

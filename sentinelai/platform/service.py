@@ -24,6 +24,7 @@ from uuid import uuid4
 
 from sentinelai.contracts.messages import KILL_CHAIN_STAGES, SCHEMA_VERSION, SEVERITIES
 from sentinelai.platform.config import ROOT, Settings, load_flow_ids
+from sentinelai.platform.insights import Insights
 from sentinelai.platform.metadata import all_meta, message_count
 from sentinelai.platform.reviews import ReviewStore, recommendation_fingerprint, recommendation_ref
 from sentinelai.platform.shared_memory import SharedMemory
@@ -54,6 +55,40 @@ def _parse_ts(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+# Plain names for the Detection Agent's rules and common destination ports, so an alert's
+# type reads as what it is ("Port scan → HTTPS") rather than as a rule ID.
+RULE_NAMES = {"R-MANY-PORTS-5MIN": "Port scan", "R-DNS-LARGE-QUERY": "Large DNS flows",
+              "R-DNS-VOLUME-HIGH": "High DNS volume"}
+SERVICES = {20: "FTP", 21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS", 80: "HTTP",
+            110: "POP3", 143: "IMAP", 389: "LDAP", 443: "HTTPS", 445: "SMB", 465: "SMTPS",
+            587: "SMTP", 993: "IMAPS", 995: "POP3S", 3306: "MySQL", 3389: "RDP", 8080: "HTTP"}
+SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}   # Low < Medium < High < Critical
+PREVIEW = 50     # list items returned when a caller asks for a compact response
+
+
+def alert_kind(alert: dict) -> str:
+    """The alert's type in plain words.
+
+    A rule describes the source host's last 5 minutes (a scan, heavy DNS), so a rule alert is
+    named by its rules alone. An alert from the Random Forest only is named by the service
+    the flow went to; uncommon ports are grouped as "other port"."""
+    if alert["detector"] in ("rf", "rules", "hybrid"):
+        if alert["rule_hits"]:
+            return " + ".join(RULE_NAMES.get(r, r) for r in alert["rule_hits"])
+        port = alert.get("dst_port")
+        return "Random Forest → " + (SERVICES.get(port, "other port") if port is not None else "flow")
+    return alert.get("signature") or alert.get("summary") or alert["detector"]
+
+
+def _bucket_minutes(span_min: float, max_buckets: int) -> int:
+    return next((m for m in (1, 5, 10, 15, 30, 60, 180, 360, 720, 1440, 10080)
+                 if span_min / m < max_buckets), 43200)
+
+
+def _preview(items: list, limit: int | None) -> list:
+    return items if limit is None else items[:limit]
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -74,6 +109,7 @@ class PlatformService:
         self.memory = SharedMemory(str(settings.db_path))
         self.reviews = ReviewStore(str(settings.db_path))
         self.validator = EvidenceValidator()
+        self.insights = Insights(self)
 
     # ------------------------------------------------------------ helpers
     @cached_property
@@ -90,6 +126,15 @@ class PlatformService:
         stages = {s["stage"]: s for s in load("kill_chain_stages.json")["stages"]}
         rules = {r["technique_id"]: r for r in load("technique_stage_mapping.json")["rules"]}
         return {"techniques": techniques, "stages": stages, "rules": rules}
+
+    def alerts(self) -> list[dict]:
+        """Every stored Alert, parsed once per message count (messages are append-only, so the
+        list only changes when a message is added). Callers must not modify the dicts."""
+        key = message_count(self.settings.db_path)
+        cached = getattr(self, "_alert_cache", None)
+        if cached is None or cached[0] != key:
+            cached = self._alert_cache = (key, self.memory.read("Alert"))
+        return cached[1]
 
     @property
     def data_source(self) -> str:
@@ -119,11 +164,15 @@ class PlatformService:
         matching = [a for a in assessments if a["incident_version"] == latest_version]
         return matching[-1] if matching else None
 
-    def _assessment_view(self, assessment: dict, latest_version: int | None) -> dict:
+    def _assessment_view(self, assessment: dict, latest_version: int | None, max_refs: int | None = None) -> dict:
+        """max_refs: return at most this many evidence references per list (the totals are added)."""
         current = self.reviews.current(assessment["message_id"])
         recommendations = []
         for index, rec in enumerate(assessment["recommendations"]):
             decision = current.get(index)
+            if max_refs is not None and "evidence_refs" in rec:
+                rec = {**rec, "evidence_refs": rec["evidence_refs"][:max_refs],
+                       "evidence_refs_total": len(rec["evidence_refs"])}
             recommendations.append({
                 **rec,
                 "index": index,
@@ -134,6 +183,8 @@ class PlatformService:
             })
         return {
             **assessment,
+            "evidence_refs": _preview(assessment["evidence_refs"], max_refs),
+            "evidence_refs_total": len(assessment["evidence_refs"]),
             "recommendations": recommendations,
             "stored_review_status": assessment["review_status"],
             "review_summary": self.reviews.summary(assessment),
@@ -173,7 +224,7 @@ class PlatformService:
 
     # ------------------------------------------------------------ stats
     def stats(self) -> dict:
-        alerts = self.memory.read("Alert")
+        alerts = self.alerts()
         groups = self._incident_groups()
         assessments = self.memory.read("Assessment")
         requests = self.memory.read("ReportRequest")
@@ -199,9 +250,14 @@ class PlatformService:
             rejected += summary["rejected"]
 
         activity = self._alert_activity(alerts)
+        stored_ids = {a["message_id"] for a in alerts}
+        in_incidents = sum(1 for i in set().union(*(v[-1]["alert_ids"] for v in groups.values())) if i in stored_ids) \
+            if groups else 0
 
         reports_generated = sum(1 for r in requests if self._report_path(r["message_id"]).is_file())
         return {
+            "alerts_in_incidents": in_incidents,
+            "alerts_not_in_incidents": len(alerts) - in_incidents,
             "data_source": self.data_source,
             "is_demo_data": self.data_source == "fixtures",
             "total_alerts": len(alerts),
@@ -229,9 +285,7 @@ class PlatformService:
             return {"bucket_minutes": None, "items": []}
         times = [_parse_ts(a["first_seen"]) for a in alerts]
         start, end = min(times), max(times)
-        span_min = (end - start).total_seconds() / 60
-        size = next((m for m in (1, 5, 10, 15, 30, 60, 180, 360, 720, 1440, 10080)
-                     if span_min / m < max_buckets), 43200)
+        size = _bucket_minutes((end - start).total_seconds() / 60, max_buckets)
         epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
         def bucket(ts):
@@ -254,11 +308,26 @@ class PlatformService:
                 index.setdefault(alert_id, []).append(incident_id)
         return index
 
+    def _incident_severities(self) -> dict[str, str | None]:
+        """Current severity of each incident (its latest version's newest assessment)."""
+        assessments = self.memory.read("Assessment")
+        return {incident_id: (current["severity"] if (current := self._current_assessment(
+                    versions[-1]["version"], self._assessments_for(incident_id, assessments))) else None)
+                for incident_id, versions in self._incident_groups().items()}
+
     def list_alerts(self, *, detector=None, network=None, ids_source=None, ip=None, rule=None,
                     incident_id=None, min_score=None, max_score=None, has_score=None, q=None,
-                    limit=500, offset=0) -> dict:
-        alerts = self.memory.read("Alert")
+                    limit=500, offset=0, kind=None, severity=None, sort="time") -> dict:
+        """kind: alert type (alert_kind) to keep; severity: keep alerts whose incident has it
+        ("none" = not in any incident); sort: "time" or "score" (highest RF score first)."""
+        alerts = self.alerts()
         membership = self._alert_incidents()
+        severities = self._incident_severities()
+
+        def incident_severity(alert_id):
+            found = [severities.get(i) for i in membership.get(alert_id, [])]
+            found = [s for s in found if s]
+            return max(found, key=SEVERITY_RANK.get) if found else None
         if incident_id is not None:
             latest = self.memory.latest_incident(incident_id)
             if latest is None:
@@ -289,12 +358,26 @@ class PlatformService:
                                 ("message_id", "summary", "signature", "hostname", "user")).lower()
                 if q.lower() not in text:
                     return False
+            if severity is not None and (incident_severity(a["message_id"]) or "none") != severity:
+                return False
             return True
 
-        matched = sorted((a for a in alerts if keep(a)), key=lambda a: (a["first_seen"], a["message_id"]))
+        matched = [a for a in alerts if keep(a)]
+        kinds = Counter(alert_kind(a) for a in matched)
+        if kind:
+            matched = [a for a in matched if alert_kind(a) == kind]
+        if sort == "score":
+            matched.sort(key=lambda a: (-(a["rf_score"] if a["rf_score"] is not None else -1),
+                                        a["first_seen"], a["message_id"]))
+        elif sort == "recent":
+            matched.sort(key=lambda a: (a["first_seen"], a["message_id"]), reverse=True)
+        else:
+            matched.sort(key=lambda a: (a["first_seen"], a["message_id"]))
         page = matched[offset:offset + limit]
-        items = [{**a, "incident_ids": membership.get(a["message_id"], [])} for a in page]
-        return {"items": items, "total": len(matched), "limit": limit, "offset": offset}
+        items = [{**a, "incident_ids": membership.get(a["message_id"], []), "kind": alert_kind(a),
+                  "incident_severity": incident_severity(a["message_id"])} for a in page]
+        return {"items": items, "total": len(matched), "limit": limit, "offset": offset,
+                "kind_counts": dict(kinds.most_common())}
 
     def get_alert(self, alert_id: str) -> dict:
         alert = self.memory.get(alert_id)
@@ -302,6 +385,7 @@ class PlatformService:
             raise NotFound(f"alert {alert_id} not found")
         return {
             **alert,
+            "kind": alert_kind(alert),
             "incident_ids": self._alert_incidents().get(alert_id, []),
             "evidence": [self._classify_ref(r, set()) for r in alert["evidence_refs"]],
         }
@@ -349,24 +433,50 @@ class PlatformService:
                 return v, versions
         raise NotFound(f"incident {incident_id} has no version {version}")
 
-    def get_incident(self, incident_id: str, version: int | None = None) -> dict:
+    def get_incident(self, incident_id: str, version: int | None = None, compact: bool = False) -> dict:
+        """compact=True keeps large incidents light: alert_ids, evidence_refs and assessment
+        evidence are cut to PREVIEW items (with their totals), and link_reasons is replaced by
+        link_summary plus a sample of the weak links."""
         incident, versions = self._incident(incident_id, version)
         latest_version = versions[-1]["version"]
         related = self._assessments_for(incident_id)
         current = self._current_assessment(latest_version, related)
-        missing_alerts = [a for a in incident["alert_ids"]
-                          if (m := self.memory.get(a)) is None or m["message_type"] != "Alert"]
-        return {
+        stored = self.memory.message_ids("Alert")
+        missing_alerts = [a for a in incident["alert_ids"] if a not in stored]
+        refs = PREVIEW if compact else None
+        out = {
             **incident,
+            "alert_count": len(incident["alert_ids"]),
             "is_latest_version": incident["version"] == latest_version,
             "latest_version": latest_version,
             "versions_available": [v["version"] for v in versions],
             "uncertainty": _notes(incident["uncertainty_notes"]),
             "missing_alerts": missing_alerts,
-            "current_assessment": self._assessment_view(current, latest_version) if current else None,
-            "assessments": [self._assessment_view(a, latest_version) for a in related],
+            "current_assessment": self._assessment_view(current, latest_version, refs) if current else None,
+            "assessments": [self._assessment_view(a, latest_version, refs) for a in related],
             "benign_explanations": self._benign_explanations(incident),
         }
+        if compact:
+            links = incident["link_reasons"]
+            weak = [link for link in links if link["strength"] == "weak"]
+            out.update({
+                "alert_ids": incident["alert_ids"][:PREVIEW],
+                "evidence_refs": incident["evidence_refs"][:PREVIEW],
+                "evidence_refs_total": len(incident["evidence_refs"]),
+                "link_summary": {"total": len(links), "weak": len(weak), "strong": len(links) - len(weak)},
+                "weak_links": weak[:PREVIEW],
+                "links_preview": links[:10 * PREVIEW],
+                "missing_alerts": missing_alerts[:PREVIEW],
+                "missing_alerts_total": len(missing_alerts),
+                "candidate_techniques": [{**t, "evidence_refs": t["evidence_refs"][:PREVIEW],
+                                          "evidence_refs_total": len(t["evidence_refs"])}
+                                         for t in incident["candidate_techniques"]],
+                "stage_hypotheses": [{**s, "evidence_refs": s["evidence_refs"][:PREVIEW],
+                                      "evidence_refs_total": len(s["evidence_refs"])}
+                                     for s in incident["stage_hypotheses"]],
+            })
+            del out["link_reasons"]
+        return out
 
     def incident_versions(self, incident_id: str) -> dict:
         _, versions = self._incident(incident_id)
@@ -375,24 +485,54 @@ class PlatformService:
              "alert_count": len(v["alert_ids"]), "confidence": v["confidence"], "status": v["status"]}
             for v in versions]}
 
-    def incident_alerts(self, incident_id: str, version: int | None = None) -> dict:
-        incident, _ = self._incident(incident_id, version)
-        alerts = [m for a in incident["alert_ids"] if (m := self.memory.get(a)) and m["message_type"] == "Alert"]
+    def _stored_alerts(self, incident: dict) -> list[dict]:
+        """The incident's stored alerts, oldest first (one read of the alert table)."""
+        wanted = set(incident["alert_ids"])
+        alerts = [a for a in self.alerts() if a["message_id"] in wanted]
         alerts.sort(key=lambda a: (a["first_seen"], a["message_id"]))
-        return {"incident_id": incident_id, "version": incident["version"], "items": alerts, "total": len(alerts)}
+        return alerts
 
-    def incident_timeline(self, incident_id: str, version: int | None = None) -> dict:
+    def incident_alerts(self, incident_id: str, version: int | None = None, *, limit: int | None = None,
+                        offset: int = 0, sort: str = "time", detector: str | None = None,
+                        kind: str | None = None) -> dict:
+        """All alerts by default; limit/offset page them, sort="score" puts the highest RF
+        score first, detector/kind filter. Counts per detector and per type are always given."""
         incident, _ = self._incident(incident_id, version)
+        alerts = self._stored_alerts(incident)
+        detectors = Counter(a["detector"] for a in alerts)
+        kinds = Counter(alert_kind(a) for a in alerts)
+        if detector:
+            alerts = [a for a in alerts if a["detector"] == detector]
+        if kind:
+            alerts = [a for a in alerts if alert_kind(a) == kind]
+        if sort == "score":
+            alerts.sort(key=lambda a: -(a["rf_score"] if a["rf_score"] is not None else -1))
+        total = len(alerts)
+        page = alerts[offset:] if limit is None else alerts[offset:offset + limit]
+        items = [{**a, "kind": alert_kind(a)} for a in page] if limit is not None else page
+        return {"incident_id": incident_id, "version": incident["version"], "items": items, "total": total,
+                "offset": offset, "limit": limit, "detector_counts": dict(detectors),
+                "kind_counts": dict(kinds.most_common())}
+
+    def incident_timeline(self, incident_id: str, version: int | None = None,
+                          max_events: int | None = None) -> dict:
+        """One event per alert. With max_events and a larger incident, the alerts are grouped
+        instead: `story` lists each alert type in order of first appearance, and `buckets`
+        counts alerts per time period and type (`events` is then empty)."""
+        incident, _ = self._incident(incident_id, version)
+        alerts = self._stored_alerts(incident)
+        if max_events is not None and len(alerts) > max_events:
+            return self._grouped_timeline(incident, alerts)
         links: dict[str, list[dict]] = {}
         for link in incident["link_reasons"]:
             links.setdefault(link["alert_id"], []).append(link)
-        alerts = self.incident_alerts(incident_id, incident["version"])["items"]
         events = []
         for alert in alerts:
             events.append({
                 "time": alert["first_seen"],
                 "last_seen": alert["last_seen"],
                 "alert_id": alert["message_id"],
+                "kind": alert_kind(alert),
                 "summary": alert["summary"],
                 "detector": alert["detector"],
                 "src_ip": alert["src_ip"],
@@ -404,12 +544,91 @@ class PlatformService:
                 "links": links.get(alert["message_id"], []),
             })
         return {"incident_id": incident_id, "version": incident["version"],
-                "start_time": incident["start_time"], "end_time": incident["end_time"], "events": events}
+                "start_time": incident["start_time"], "end_time": incident["end_time"], "events": events,
+                "grouped": False, "events_total": len(events)}
 
-    def _classify_ref(self, ref: str, incident_alerts: set[str]) -> dict:
+    def _grouped_timeline(self, incident: dict, alerts: list[dict], top_kinds: int = 6,
+                          max_buckets: int = 60) -> dict:
+        story: dict[str, dict] = {}
+        for a in alerts:   # oldest first, so the first alert of a type is its first appearance
+            k = alert_kind(a)
+            s = story.setdefault(k, {"kind": k, "alerts": 0, "first_seen": a["first_seen"],
+                                     "last_seen": a["last_seen"], "first_alert": a["message_id"],
+                                     "max_rf_score": None, "detectors": Counter(), "targets": Counter()})
+            s["alerts"] += 1
+            s["last_seen"] = max(s["last_seen"], a["last_seen"])
+            if a["rf_score"] is not None:
+                s["max_rf_score"] = max(s["max_rf_score"] or 0.0, a["rf_score"])
+            s["detectors"][a["detector"]] += 1
+            s["targets"][a.get("dst_ip") or a.get("host_ip") or "-"] += 1
+        steps = sorted(story.values(), key=lambda s: s["first_seen"])
+        rules_of = {}
+        for a in alerts:
+            rules_of.setdefault(alert_kind(a), set()).update(a["rule_hits"])
+        for s in steps:
+            s["detectors"] = dict(s["detectors"])
+            s["top_targets"] = [ip for ip, _ in s.pop("targets").most_common(3)]
+            s.update(self._step_frameworks(incident, rules_of.get(s["kind"], set())))
+
+        busiest = {s["kind"] for s in sorted(steps, key=lambda s: -s["alerts"])[:top_kinds]}
+        times = [_parse_ts(a["first_seen"]) for a in alerts]
+        size = _bucket_minutes((max(times) - min(times)).total_seconds() / 60, max_buckets)
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        counts = Counter()
+        for a, t in zip(alerts, times):
+            minute = int((t - epoch).total_seconds() // 60)
+            k = alert_kind(a)
+            counts[(minute - minute % size, k if k in busiest else "Other types")] += 1
+        buckets = [{"start": datetime.fromtimestamp(m * 60, timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "kind": k, "alerts": n} for (m, k), n in sorted(counts.items())]
+        return {"incident_id": incident["incident_id"], "version": incident["version"],
+                "start_time": incident["start_time"], "end_time": incident["end_time"],
+                "grouped": True, "events": [], "events_total": len(alerts),
+                "bucket_minutes": size, "buckets": buckets, "story": steps,
+                "order_notes": self._order_notes(steps)}
+
+    def _step_frameworks(self, incident: dict, rule_ids: set[str]) -> dict:
+        """The ATT&CK technique a step's detection rules map to (O-1), with the support the
+        incident gives it, and the Kill Chain stage: a hypothesis only if the incident has one."""
+        kb = self.knowledge
+        by_rule = {rid: tid for tid, rule in kb["rules"].items() for rid in rule.get("detection_rule_ids", [])}
+        support = {t["technique_id"]: t["support"] for t in incident["candidate_techniques"]}
+        stages = {s["stage"]: s["support"] for s in incident["stage_hypotheses"]}
+        techniques = []
+        for tid in sorted({by_rule[r] for r in rule_ids if r in by_rule}):
+            possible = [h["stage"] for h in kb["rules"][tid].get("stage_hypotheses", [])]
+            orders = [kb["stages"].get(st, {}).get("order") for st in possible]
+            techniques.append({
+                "technique_id": tid, "name": kb["techniques"].get(tid, {}).get("name", tid),
+                "support": support.get(tid, "not mapped"),
+                "possible_stages": possible,
+                "stage_hypotheses": {st: stages[st] for st in possible if st in stages},
+                "expected_order": min((o for o in orders if o), default=None),
+            })
+        return {"techniques": techniques}
+
+    def _order_notes(self, steps: list[dict]) -> list[str]:
+        """Where the real order differs from the Kill Chain order of the steps' possible stages."""
+        notes, latest = [], None
+        stage_name = lambda st: self.knowledge["stages"].get(st, {}).get("name", st.replace("_", " ").title())
+        for s in steps:
+            for t in s["techniques"]:
+                if t["expected_order"] is None:
+                    continue
+                if latest and t["expected_order"] < latest[0]:
+                    notes.append(f"{s['kind']} ({t['technique_id']}, {stage_name(t['possible_stages'][0])}) first "
+                                 f"appears at {s['first_seen']}, after {latest[1]} ({latest[2]}), which the Kill "
+                                 f"Chain places later. The actual order is shown.")
+                if latest is None or t["expected_order"] > latest[0]:
+                    latest = (t["expected_order"], s["kind"], stage_name(t["possible_stages"][0]))
+        return notes
+
+    def _classify_ref(self, ref: str, incident_alerts: set[str], stored_alerts: set[str] | None = None) -> dict:
+        """stored_alerts: IDs of every stored Alert, when the caller classifies many references."""
         kind, _, item = ref.partition(":")
         if kind == "alert":
-            found = (m := self.memory.get(item)) is not None and m["message_type"] == "Alert"
+            found = (item in stored_alerts) if stored_alerts is not None else \
+                ((m := self.memory.get(item)) is not None and m["message_type"] == "Alert")
             if not found:
                 status = "missing"
             elif incident_alerts and item not in incident_alerts:
@@ -438,21 +657,34 @@ class PlatformService:
                             "source": f"O-1 knowledge base ({rule['mapping_rule_id']})"})
         return out
 
-    def incident_frameworks(self, incident_id: str, version: int | None = None) -> dict:
+    def incident_frameworks(self, incident_id: str, version: int | None = None,
+                            max_evidence: int | None = None) -> dict:
+        """max_evidence: list at most this many references per technique/stage; every
+        reference is still checked and counted in evidence_total / evidence_status."""
         incident, _ = self._incident(incident_id, version)
         alert_ids = set(incident["alert_ids"])
+        stored = self.memory.message_ids("Alert")
         kb = self.knowledge
+
+        def evidence(refs):
+            checked = [self._classify_ref(r, alert_ids, stored) for r in refs]
+            return {"evidence": _preview(checked, max_evidence), "evidence_total": len(checked),
+                    "evidence_status": dict(Counter(e["status"] for e in checked)),
+                    # a reviewed log (raw_log:) among the references: evidence beyond the detector's own
+                    "reviewed_evidence": any(r.startswith("raw_log:") for r in refs)}
+
         techniques = []
         for t in incident["candidate_techniques"]:
             info = kb["techniques"].get(t["technique_id"], {})
             rule = kb["rules"].get(t["technique_id"], {})
             techniques.append({
                 **t,
+                "evidence_refs": _preview(t["evidence_refs"], max_evidence),
                 "tactics": info.get("tactics", []),
                 "reference_url": info.get("source_url"),
                 "in_knowledge_base": bool(info),
                 "possible_stages": [h["stage"] for h in rule.get("stage_hypotheses", [])],
-                "evidence": [self._classify_ref(r, alert_ids) for r in t["evidence_refs"]],
+                **evidence(t["evidence_refs"]),
             })
         hypotheses = {}
         for h in incident["stage_hypotheses"]:
@@ -469,7 +701,7 @@ class PlatformService:
                 "order": kb["stages"].get(stage, {}).get("order"),
                 "description": kb["stages"].get(stage, {}).get("description"),
                 "support": best or "no_hypothesis",
-                "evidence": [self._classify_ref(r, alert_ids) for r in refs],
+                **evidence(refs),
             })
         return {
             "incident_id": incident_id,
@@ -481,7 +713,8 @@ class PlatformService:
         }
 
     # ------------------------------------------------------------ assessments
-    def list_assessments(self, incident_id: str | None = None, current_only: bool = False) -> dict:
+    def list_assessments(self, incident_id: str | None = None, current_only: bool = False,
+                         max_refs: int | None = None) -> dict:
         groups = self._incident_groups()
         items = []
         for a in self.memory.read("Assessment"):
@@ -489,7 +722,7 @@ class PlatformService:
                 continue
             versions = groups.get(a["incident_id"])
             latest_version = versions[-1]["version"] if versions else None
-            view = self._assessment_view(a, latest_version)
+            view = self._assessment_view(a, latest_version, max_refs)
             if current_only and not view["is_current"]:
                 continue
             items.append(view)
@@ -586,6 +819,14 @@ class PlatformService:
         entry["content"] = path.read_text(encoding="utf-8") if path.is_file() else None
         return entry
 
+    def report_evidence_file(self, request_id: str) -> Path:
+        """The report's complete evidence export (<request_id>.evidence.csv, large incidents only)."""
+        self._request(request_id)
+        path = self._report_path(request_id).with_name(f"{request_id}.evidence.csv")
+        if not path.is_file():
+            raise NotFound(f"report {request_id} has no evidence export")
+        return path
+
     def report_file(self, request_id: str) -> Path:
         self._request(request_id)
         path = self._report_path(request_id)
@@ -633,7 +874,12 @@ class PlatformService:
 
     # ------------------------------------------------------------ validation
     def validation(self) -> dict:
-        result = self.validator.validate(self.memory, self.flow_ids)
+        # Messages are append-only, so the result only changes when the message count does.
+        key = message_count(self.settings.db_path)
+        cached = getattr(self, "_validation_cache", None)
+        if cached is None or cached[0] != key:
+            cached = self._validation_cache = (key, self.validator.validate(self.memory, self.flow_ids))
+        result = cached[1]
         return {
             **result,
             "scope": "entire database",

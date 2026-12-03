@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from sentinelai.dashboard import theme
+from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.client import ApiError
 from sentinelai.dashboard.views.common import client, fetch, system
 
@@ -73,7 +73,7 @@ def render() -> None:
     with c1:
         analyst = st.text_input("Analyst name (self-reported, not authenticated)", key="rv-analyst",
                                 max_chars=100)
-    assessments = [a for a in fetch("/api/assessments", current_only="true")["items"] if a["recommendations"]]
+    assessments = [a for a in fetch("/api/assessments", current_only="true", max_refs=30)["items"] if a["recommendations"]]
     if not assessments:
         theme.empty("No current assessment has recommendations to review.")
     else:
@@ -103,9 +103,12 @@ def render() -> None:
             theme.html_block("<div class='sx-muted' style='margin-top:.35rem'>Severity reasons: "
                              + theme.esc(" · ".join(a["severity_reasons"])) + "</div>"
                              + "<div style='margin-top:.35rem'>"
-                             + "".join(theme.chip(r) for r in a["evidence_refs"]) + "</div>")
-            st.caption(f"Stored review_status in the Assessment message: '{a['stored_review_status']}' "
-                       "(agent messages are never changed; current decisions come from the review log).")
+                             + "".join(theme.chip(r) for r in a["evidence_refs"])
+                             + (f" <span class='sx-muted'>… and {a['evidence_refs_total'] - len(a['evidence_refs']):,} more</span>"
+                                if a["evidence_refs_total"] > len(a["evidence_refs"]) else "") + "</div>")
+
+            if st.button("Open the incident behind these recommendations", key="rv-open-inc"):
+                nav.go("incidents", incident_id=a["incident_id"])
 
         for rec in a["recommendations"]:
             _recommendation(a, rec, analyst)

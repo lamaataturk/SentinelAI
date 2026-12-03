@@ -251,7 +251,9 @@ class DetectionAgent:
                 "src_port": int(row["src_port"]),
                 "dst_port": int(row["dst_port"]),
                 "protocol": protocol,
-                "rf_score": float(score) if rf_flag else None,
+                # Every flow is scored, so every flow alert carries its score; a
+                # rules-only alert simply has a score under the model's threshold.
+                "rf_score": float(score),
                 "rule_hits": hits,
                 "ids_source": None,
                 "signature": None,

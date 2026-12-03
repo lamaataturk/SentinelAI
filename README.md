@@ -8,6 +8,16 @@ SentinelAI is an **academic, defensive decision-support prototype**. It suggests
 
 ---
 
+## Run the dashboard on real data
+
+After the live pipeline has run (`scripts/run_live_pipeline.py`, output in `outputs/final_live/<network>/`):
+
+```
+python scripts/run_platform.py --network fox
+```
+
+Any test network works (fox, harrison, wardbeck, wheeler, wilson). This is live mode on that network's real agent output, with `flow:` references checked against its feature file; no demo banner is shown. Stop any running copy first: the launcher refuses ports that are already in use.
+
 ## Quick start (demo with fixtures)
 
 ```
@@ -174,6 +184,23 @@ All responses are JSON. Lists are `{"items": [...], "total": n}`. Errors are `{"
 | GET | `/api/reports/{request_id}` | Report metadata and Markdown content |
 | GET | `/api/reports/{request_id}/download` | Markdown file download |
 | GET | `/api/validation` | EvidenceValidator result + limitations |
+| GET | `/api/run` | Which data is served: run, network(s), flows processed, model and feature files, pipeline timing, newest message |
+| GET | `/api/flows/{flow_id}` | The original flow's feature row from the configured feature file (label columns removed); 404 if not there |
+| GET | `/api/incidents/{id}/graph` | Hosts and the alert traffic between them (busiest 25 pairs) and the agents' link reasons per shared host |
+| GET | `/api/detection` | RF score histogram by method, unscored alerts, busiest sources and destinations |
+| GET | `/api/evaluation` | Saved offline evaluation results (they use ground truth; agents never read labels) |
+| GET | `/api/reports/{request_id}/evidence` | The report's complete evidence CSV (large incidents) |
+
+Options for large incidents (a real AIT incident can hold 50,000+ alerts); without them the responses are unchanged:
+
+| Endpoint | Option | Effect |
+|---|---|---|
+| `/api/alerts` | `kind`, `severity` (`Low`…`Critical`, `none`), `sort=score` | filter by alert type or by the alert's incident severity; highest RF score first. Every item has `kind` and `incident_severity`; `kind_counts` gives the types |
+| `/api/incidents/{id}` | `compact=true` | lists cut to 50 items with their totals; `link_summary` and a sample of `weak_links` instead of every link |
+| `/api/incidents/{id}/alerts` | `limit`, `offset`, `sort=score`, `detector`, `kind` | one page of alerts; `detector_counts` and `kind_counts` for the whole incident |
+| `/api/incidents/{id}/timeline` | `max_events` | above that many alerts: `buckets` (alerts per period and type) and `story` (each alert type in order of first appearance) |
+| `/api/incidents/{id}/frameworks` | `max_evidence` | at most that many references listed per technique or stage; every reference is still checked and counted in `evidence_total` / `evidence_status` |
+| `/api/assessments`, `/api/incidents/{id}/assessments` | `max_refs` | evidence lists cut to that many references, with `evidence_refs_total` |
 
 Example review:
 
@@ -185,16 +212,18 @@ POST /api/reviews
 
 ## Dashboard pages
 
+Every number comes from the API, which reads the stored agent messages, the run's summary file, the feature file and the saved evaluation outputs. A bar at the top names the data on screen (demo fixtures or agent output, run, network, flows processed, last agent message); anything missing is shown as "Not available".
+
 | Page | Shows |
 |---|---|
-| Overview | Status, demo indicator, metric cards, severity chart, alert activity, detection methods, Kill Chain stage hypotheses, incidents with "Investigate" links, validation status |
-| Alerts | Search and filters (text, method, IP, RF score), table, alert details with evidence status and linked incidents |
-| Incident Investigation | Incident and version picker, timeline, related alerts, severity justification, recommendations with review status, uncertainty, weak links, benign explanations from the O-1 knowledge base |
-| ATT&CK & Kill Chain | Observation / hypothesis / confirmed legend, 7-stage Kill Chain strip, techniques grouped by strong and weak support, evidence status per reference |
-| Incident Reports | Report list, Markdown viewer, download, "generate report" (Reporting Agent), current evidence validation and its limitations |
-| Human Review | Recommendations of current assessments with justification, approve/reject with comment, decision history |
+| Overview | How the run moved through the six steps (flows → Detection → Investigation → Response → Reporting → analyst) with the count at each step and the orchestrator's dispatch counts, incidents to open first, severity, alert activity, most recent alerts, platform and evidence-validation status |
+| Activity & Detection | Activity: RF score of every alert by detection method, alert activity over time, busiest sources and destinations. Alerts: filters (text, alert type, method, incident severity, IP, minimum score), 100 per page, details with evidence status and the **original flow** behind the alert. Model evaluation: detection approaches, model families, per-network and per-attack results and false-positive sources, marked as ground-truth evaluation |
+| Incident Investigation | The five questions answered from the incident (what happened, when, which hosts, why the alerts are linked, what to check next), then: **Story** (alerts over time by type and the steps in the order they happened, each with its possible ATT&CK technique, support and stage; a warning where the real order differs from the Kill Chain), **Relationships** (graph of hosts and alert traffic, strong and weak link hosts marked, host inspector), **Reasoning** (every link with its shared host, time gap, strength and why; observed / inferred / confirmed; innocent explanations), **Alerts & evidence** (paged alerts and an explorer from incident → incident version → alert → original flow), **Assessment** (severity, policy rule, reasons, recommendations, links to review, ATT&CK view and report) |
+| ATT&CK & Kill Chain | 7-stage Kill Chain strip (strongly supported, weakly supported, analyst-reviewed evidence, not observed, unknown), techniques by support with evidence counts and status |
+| Incident Reports | Report viewer, Markdown and evidence-CSV download, link back to the incident, generate a report, evidence validation |
+| Human Review | Recommendations of current assessments with justification and technique, approve/reject with comment (nothing is executed), decision history, link back to the incident |
 
-Unavailable values are shown as "not available" / "not recorded", never as 0. Severity colours always come with a text label.
+Unavailable values are shown as "not available" / "not recorded", never as 0. Severity colours always come with a text label. All time axes are UTC.
 
 ## Human review workflow
 

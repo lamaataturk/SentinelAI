@@ -1,74 +1,204 @@
-"""Page 2: searchable alert table and alert details."""
+"""Page 2: attack activity and detection: what the Detection Agent flagged, how confident
+it was, which hosts are involved, the alerts with their original flows, and (separately,
+from the offline evaluation) how well the detector does against ground truth."""
 from __future__ import annotations
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
 from sentinelai.dashboard import nav, theme
-from sentinelai.dashboard.views.common import fetch, system
+from sentinelai.dashboard.views.common import client, fetch, system
+from sentinelai.dashboard.client import ApiError
 
 DETECTORS = ["All", "hybrid", "rf", "rules", "ids"]
+METHOD_NAMES = {"hybrid": "Random Forest + rule", "rf": "Random Forest", "rules": "Rule", "ids": "IDS"}
+SEVERITIES = ["All", "Critical", "High", "Medium", "Low", "Not in an incident"]
+PAGE_SIZE = 100
 
 
 def _table(items: list[dict]) -> pd.DataFrame:
     return pd.DataFrame([{
         "Alert": a["message_id"],
         "First seen (UTC)": theme.fmt_ts(a["first_seen"]),
-        "Detector": a["detector"],
-        "RF score": theme.fmt_score(a["rf_score"]),
-        "Rule hits": ", ".join(a["rule_hits"]) or "none",
-        "Source IP": theme.fmt_ip(a["src_ip"]),
-        "Destination IP": theme.fmt_ip(a["dst_ip"]),
-        "Host IP": theme.fmt_ip(a["host_ip"]),
-        "Dst port": "not recorded" if a["dst_port"] is None else str(a["dst_port"]),
-        "Host": a["hostname"] or "not recorded",
-        "Summary": a["summary"],
-        "Incidents": ", ".join(a["incident_ids"]) or "none",
-        "Evidence refs": ", ".join(a["evidence_refs"]),
+        "Alert type": a["kind"],
+        "RF score": a["rf_score"],
+        "Detected by": METHOD_NAMES.get(a["detector"], a["detector"]),
+        "Source": theme.fmt_ip(a["src_ip"] or a["host_ip"]),
+        "Destination": theme.fmt_ip(a["dst_ip"]) + ("" if a["dst_port"] is None else f" : {a['dst_port']}"),
+        "Incident": ", ".join(a["incident_ids"]) or "not in an incident",
+        "Incident severity": a["incident_severity"] or "-",
     } for a in items])
 
 
-def render() -> None:
-    sys_info = system()
-    theme.header("Alerts", "Alert messages written by the Detection Agent (or the AIT IDS loader).")
-    theme.demo_banner(sys_info)
+def _score_chart(rows: list[dict]) -> alt.Chart:
+    df = pd.DataFrame(rows)
+    df["method"] = df["detector"].map(lambda d: METHOD_NAMES.get(d, d))
+    return alt.Chart(df).mark_bar().encode(
+        x=alt.X("low:Q", title="Random Forest score", scale=alt.Scale(domain=[0, 1])),
+        x2="high:Q",
+        y=alt.Y("alerts:Q", title="Alerts", stack=True),
+        color=alt.Color("method:N", title="Detected by",
+                        scale=alt.Scale(domain=[METHOD_NAMES[k] for k in theme.METHOD_COLORS],
+                                        range=list(theme.METHOD_COLORS.values())),
+                        legend=alt.Legend(orient="bottom")),
+        tooltip=[alt.Tooltip("low:Q", title="from"), alt.Tooltip("high:Q", title="to"), "method", "alerts"],
+    ).properties(height=230, width="container")
 
+
+def _hosts_chart(rows: list[dict], title: str) -> alt.Chart:
+    df = pd.DataFrame(rows)
+    return alt.Chart(df).mark_bar(color=theme.CHART_COLORS[1], height=14).encode(
+        x=alt.X("alerts:Q", title=title), y=alt.Y("ip:N", sort="-x", title=None, axis=alt.Axis(labelOverlap=False)),
+        tooltip=["ip", "alerts"]).properties(height=230, width="container")
+
+
+def _activity(stats: dict, detection: dict) -> None:
+    c1, c2 = st.columns(2)
+    with c1:
+        theme.section("Random Forest score of every alert")
+        if detection["score_histogram"]:
+            st.altair_chart(_score_chart(detection["score_histogram"]))
+            st.caption("The score is the share of the forest's trees that vote 'attack': 1.00 means all trees agree, "
+                       "not certainty. Rule-only alerts sit below the model's threshold.")
+        else:
+            theme.empty("No scored alerts.")
+    with c2:
+        theme.section("Alert activity over time")
+        if stats["alert_activity"]["items"]:
+            df = pd.DataFrame(stats["alert_activity"]["items"])
+            df["start"] = pd.to_datetime(df["start"])
+            st.altair_chart(alt.Chart(df).mark_bar(color=theme.CHART_COLORS[0]).encode(
+                x=theme.utc_axis("start:T", "Time (UTC)"), y=alt.Y("alerts:Q", title="Alerts"),
+                tooltip=[alt.Tooltip("utcyearmonthdatehoursminutes(start):T", format="%Y-%m-%d %H:%M",
+                                     title="period start (UTC)"), "alerts"]).properties(
+                height=230, width="container"))
+    c1, c2 = st.columns(2)
+    with c1:
+        theme.section("Busiest sources")
+        st.altair_chart(_hosts_chart(detection["top_sources"], "Alerts sent"))
+    with c2:
+        theme.section("Busiest destinations")
+        st.altair_chart(_hosts_chart(detection["top_targets"], "Alerts received"))
+
+
+def _evaluation() -> None:
+    data = fetch("/api/evaluation")
+    theme.banner("Evaluation only. These results compare the detector with AIT's ground-truth labels from the "
+                 "offline evaluation scripts. The agents never read labels.", "info")
+    if not data["available"]:
+        theme.empty("Not evaluated: no evaluation outputs were found.")
+        return
+    if data["comparison"]:
+        theme.section("Detection approaches on the five unseen test networks")
+        df = pd.DataFrame(data["comparison"])
+        st.dataframe(df[["approach", "precision", "recall", "f1", "false_positive_rate", "tp", "fp", "fn", "tn"]]
+                     .round(3), hide_index=True)
+    if data["model_families_lono"]:
+        theme.section("Model families: leave-one-network-out on the non-test networks (used to choose)")
+        df = pd.DataFrame(data["model_families_lono"])
+        st.dataframe(df[["candidate", "threshold", "mean_f1", "std_f1", "mean_pr_auc", "mean_roc_auc",
+                         "fit_seconds_3_folds", "score_seconds_per_100k"]].round(3), hide_index=True)
+        decision = data.get("model_family_decision") or {}
+        st.caption(f"Decision rule: {decision.get('rule', 'not recorded')}. Replacement: "
+                   f"{decision.get('replacement') or 'none, the deployed Random Forest stays'}.")
+    if data["model_families_test"]:
+        theme.section("Model families on the test networks (scored once, after the decision; for information)")
+        df = pd.DataFrame(data["model_families_test"])
+        st.dataframe(df[["candidate", "precision", "recall", "f1", "false_positive_rate", "pr_auc", "roc_auc",
+                         "model_mb", "score_seconds_per_100k"]].round(3), hide_index=True)
+    if data["per_network"]:
+        theme.section("Deployed model per test network")
+        df = pd.DataFrame(data["per_network"])
+        df = df[df["approach"] == df["approach"].iloc[0]]
+        st.dataframe(df[["network", "precision", "recall", "f1", "false_positive_rate", "tp", "fp", "fn", "tn"]]
+                     .round(3), hide_index=True)
+    c1, c2 = st.columns(2)
+    if data["recall_per_attack"]:
+        with c1:
+            theme.section("Recall per attack step")
+            df = pd.DataFrame(data["recall_per_attack"])
+            col = next(c for c in df.columns if c.startswith("recall"))
+            st.dataframe(df[["attack_label", "flows", col]].rename(columns={col: "recall"}).round(3),
+                         hide_index=True, height=320)
+    if data["false_positives_by_type"]:
+        with c2:
+            theme.section("Where false positives come from")
+            df = pd.DataFrame(data["false_positives_by_type"])
+            col = next(c for c in df.columns if c.startswith("false positives"))
+            df = df[df[col] > 0].sort_values(col, ascending=False)
+            st.dataframe(df[["benign_label", "flows", col]].rename(columns={col: "false positives"}),
+                         hide_index=True, height=320)
+
+
+def _alerts() -> None:
     with st.container(border=True):
-        c1, c2, c3, c4 = st.columns([2.2, 1.2, 1.6, 1.6])
+        c1, c2, c3, c4 = st.columns([2, 2, 1.3, 1.3])
         q = c1.text_input("Search", placeholder="alert ID, summary, signature, host…", key="al-q")
-        detector = c2.selectbox("Detection method", DETECTORS, key="al-det")
-        ip = c3.text_input("IP address", placeholder="source, destination or host IP", key="al-ip")
-        score_mode = c4.selectbox("RF score", ["Any", "Has a score", "No score"], key="al-score-mode")
-        min_score = None
-        if score_mode == "Has a score":
-            min_score = st.slider("Minimum RF score", 0.0, 1.0, 0.0, 0.05, key="al-min")
+        kind_slot = c2.empty()
+        detector = c3.selectbox("Detection method", DETECTORS, key="al-det",
+                                format_func=lambda d: METHOD_NAMES.get(d, d))
+        severity = c4.selectbox("Incident severity", SEVERITIES, key="al-sev")
+        c5, c6, c7 = st.columns([2, 2, 2.6])
+        ip = c5.text_input("IP address", placeholder="source, destination or host IP", key="al-ip")
+        sort = c6.selectbox("Order", ["Highest RF score first", "Newest first", "Oldest first"], key="al-sort")
+        min_score = c7.slider("Minimum RF score", 0.0, 1.0, 0.0, 0.05, key="al-min")
 
+    kind = st.session_state.get("al-kind", "All")
+    page = st.session_state.get("al-page", 1)
     data = fetch("/api/alerts", q=q.strip() or None, detector=None if detector == "All" else detector,
                  ip=ip.strip() or None, min_score=min_score or None,
-                 has_score={"Has a score": "true", "No score": "false"}.get(score_mode))
-    items = data["items"]
-    st.caption(f"{data['total']} alert(s) match. RF score = Random Forest output between 0 and 1. "
-               "It is not a calibrated probability or an accuracy figure. \"not available\" means the "
+                 kind=None if kind == "All" else kind,
+                 severity={"All": None, "Not in an incident": "none"}.get(severity, severity),
+                 sort={"Highest RF score first": "score", "Newest first": "recent"}.get(sort, "time"),
+                 limit=PAGE_SIZE, offset=(page - 1) * PAGE_SIZE)
+    kinds = ["All"] + list(data["kind_counts"])
+    if kind not in kinds:
+        kinds.append(kind)
+    with kind_slot:
+        st.selectbox("Alert type", kinds, key="al-kind",
+                     format_func=lambda k: k if k == "All" else f"{k} ({data['kind_counts'].get(k, 0):,})")
+
+    items, total = data["items"], data["total"]
+    if not items and total and page > 1:     # a filter shrank the results: back to page 1
+        st.session_state["al-page"] = 1
+        st.rerun()
+    st.caption(f"{total} alert(s) match. RF score = Random Forest output between 0 and 1. "
+               "It is not a calibrated probability or an accuracy figure. An empty score means the "
                "detector produced no score; it is not a score of zero.")
     if not items:
         theme.empty("No alerts match these filters.")
         return
-    st.dataframe(_table(items), hide_index=True, height=min(460, 38 + 35 * len(items)))
+    pages = max(1, -(-total // PAGE_SIZE))
+    if pages > 1:
+        st.session_state["al-page"] = min(page, pages)
+        p1, p2 = st.columns([1, 5])
+        p1.number_input("Page", 1, pages, key="al-page")
+        p2.caption(f"Showing {(page - 1) * PAGE_SIZE + 1:,}–{min(page * PAGE_SIZE, total):,} of {total:,}")
+    st.dataframe(_table(items), hide_index=True, height=min(460, 38 + 35 * len(items)),
+                 column_config={"RF score": st.column_config.ProgressColumn(
+                     "RF score", min_value=0.0, max_value=1.0, format="%.2f")})
 
     theme.section("Alert details")
     ids = [a["message_id"] for a in items]
     if st.session_state.get("alert_id") not in ids:
         st.session_state["alert_id"] = ids[0]
     alert_id = st.selectbox("Alert", ids, key="alert_id")
-    alert = fetch(f"/api/alerts/{alert_id}")
+    alert_detail(alert_id)
 
+
+def alert_detail(alert_id: str, key_prefix: str = "al") -> None:
+    """One alert, its evidence and its original flow (also used by the incident page)."""
+    alert = fetch(f"/api/alerts/{alert_id}")
     c1, c2 = st.columns([3, 2])
     with c1:
         with st.container(border=True):
-            theme.html_block(f"<b>{theme.esc(alert['summary'])}</b><br>"
-                             + theme.badge(f"Detector: {alert['detector']}", "#38BDF8")
-                             + theme.badge(f"RF score: {theme.fmt_score(alert['rf_score'])}", "#818CF8"))
+            theme.html_block(f"<b>{theme.esc(alert['kind'])}</b><br>"
+                             + theme.badge(f"Detected by: {METHOD_NAMES.get(alert['detector'], alert['detector'])}",
+                                           "#3B82F6")
+                             + theme.badge(f"RF score: {theme.fmt_score(alert['rf_score'])}", "#22D3EE"))
             theme.kv([
+                ("Summary", alert["summary"]),
                 ("First / last seen", f"{theme.fmt_ts(alert['first_seen'])} → {theme.fmt_ts(alert['last_seen'])}"),
                 ("Source", f"{theme.fmt_ip(alert['src_ip'])} : {alert['src_port'] if alert['src_port'] is not None else '-'}"),
                 ("Destination", f"{theme.fmt_ip(alert['dst_ip'])} : {alert['dst_port'] if alert['dst_port'] is not None else '-'}"),
@@ -89,7 +219,33 @@ def render() -> None:
             st.markdown("**Part of incident(s)**")
             if alert["incident_ids"]:
                 for inc in alert["incident_ids"]:
-                    if st.button(f"Open {inc}", key=f"al-open-{inc}"):
+                    if st.button(f"Open {inc}", key=f"{key_prefix}-open-{inc}"):
                         nav.go("incidents", incident_id=inc)
             else:
                 st.caption("Not linked to any incident (latest versions).")
+    flows = [e["id"] for e in alert["evidence"] if e["kind"] == "flow"]
+    if flows:
+        with st.container(border=True):
+            st.markdown(f"**Original flow** `{flows[0]}`")
+            try:
+                flow = client().get(f"/api/flows/{flows[0]}")
+                theme.kv([(k, str(v)) for k, v in flow.items() if k != "flow_id"])
+                st.caption("Feature values exactly as the Detection Agent read them (labels are not shown).")
+            except ApiError as exc:
+                st.caption("Not available: " + (exc.detail or "the feature file is not configured."))
+
+
+def render() -> None:
+    sys_info = system()
+    theme.header("Activity & Detection",
+                 "What the Detection Agent flagged, how confident the model was, which hosts are involved, "
+                 "and each alert's original flow.")
+    theme.demo_banner(sys_info)
+    theme.run_bar(fetch("/api/run"))
+    tab_activity, tab_alerts, tab_eval = st.tabs(["Activity", "Alerts", "Model evaluation (ground truth)"])
+    with tab_activity:
+        _activity(fetch("/api/stats"), fetch("/api/detection"))
+    with tab_alerts:
+        _alerts()
+    with tab_eval:
+        _evaluation()

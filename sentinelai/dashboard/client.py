@@ -12,7 +12,7 @@ class ApiError(RuntimeError):
 
 
 class ApiClient:
-    def __init__(self, base_url: str, timeout: float = 10.0):
+    def __init__(self, base_url: str, timeout: float = 30.0):  # real networks hold 100k+ alerts
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.session = requests.Session()

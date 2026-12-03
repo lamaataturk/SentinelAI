@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from sentinelai.dashboard import theme
+from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.client import ApiError
 from sentinelai.dashboard.views.common import client, fetch, system
 
@@ -46,7 +46,7 @@ def _validation_panel(v: dict) -> None:
 
 
 def _generate(sys_info: dict, reports: list[dict]) -> None:
-    current = fetch("/api/assessments", current_only="true")["items"]
+    current = fetch("/api/assessments", current_only="true", max_refs=30)["items"]
     reported = {r["assessment_id"] for r in reports if r["generated"]}
     with st.expander("Generate a report with the Reporting Agent", expanded=not reports):
         if not current:
@@ -56,8 +56,6 @@ def _generate(sys_info: dict, reports: list[dict]) -> None:
                                    f"{a['severity']}" + (" · report exists" if a["message_id"] in reported else "")
                   for a in current}
         pick = st.selectbox("Assessment", list(labels), format_func=labels.get, key="rep-gen-pick")
-        st.caption("Reuses the stored ReportRequest for this assessment if there is one; otherwise records a new "
-                   "ReportRequest from the analyst. The Reporting Agent refuses if evidence validation fails.")
         if st.button("Generate report", type="primary"):
             try:
                 _, report = client().post("/api/reports", {"assessment_id": pick})
@@ -84,6 +82,13 @@ def render() -> None:
         return
 
     ids = [r["request_id"] for r in reports]
+    wanted = st.session_state.pop("report_assessment", None)      # opened from an incident
+    if wanted:
+        match = next((r["request_id"] for r in reports if r.get("assessment_id") == wanted), None)
+        if match:
+            st.session_state["report_id"] = match
+        else:
+            theme.banner("No report has been requested for that assessment yet; generate one above.", "info")
     labels = {r["request_id"]: f"{r['request_id']} · {r['incident_id']} · {r['severity'] or '?'}"
                                + ("" if r["generated"] else " · not generated") for r in reports}
     if st.session_state.get("report_id") not in ids:
@@ -110,6 +115,14 @@ def render() -> None:
                                    mime="text/markdown", type="primary")
             except ApiError as exc:
                 theme.banner(f"Download unavailable: {exc.detail}", "error")
+            try:
+                evidence = client().download(f"/api/reports/{request_id}/evidence")
+                st.download_button("Download evidence CSV", data=evidence, file_name=f"{request_id}.evidence.csv",
+                                   mime="text/csv")
+            except ApiError:
+                st.caption("No separate evidence export: small incidents list every alert in the report.")
+        if st.button("Open the incident", key="rep-open-inc"):
+            nav.go("incidents", incident_id=report["incident_id"])
 
     if report["content"]:
         with st.container(border=True, height=640, key="report-view"):

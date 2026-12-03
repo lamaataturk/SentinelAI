@@ -6,16 +6,17 @@ import streamlit as st
 from sentinelai.dashboard import theme
 from sentinelai.dashboard.views.common import fetch, incident_picker, system
 
-LEGEND = (
-    "<div class='sx-card' style='height:auto'>"
-    "<b>How to read this page</b>"
-    "<div class='sx-kv' style='margin-top:.5rem'>"
-    "<dt>Observation</dt><dd>What a detector recorded: an alert, flow, rule hit or log line (evidence chips).</dd>"
-    "<dt>Hypothesis</dt><dd>What the Investigation Agent infers from those observations: a <i>possible</i> "
-    "ATT&amp;CK technique or Kill Chain stage, with strong or weak support.</dd>"
-    "<dt>Confirmed</dt><dd>Nothing on this page is confirmed. Only an analyst can confirm a finding after "
-    "reviewing the evidence.</dd></div></div>"
-)
+
+MAX_EVIDENCE = 30    # references listed per technique or stage; every reference is still checked
+
+
+def _more(item: dict) -> str:
+    """'… and N more (all checked: resolved 51,000)' when a list was shortened."""
+    more = item.get("evidence_total", len(item["evidence"])) - len(item["evidence"])
+    if more <= 0:
+        return ""
+    status = ", ".join(f"{k.replace('_', ' ')} {v:,}" for k, v in item.get("evidence_status", {}).items())
+    return f" <span class='sx-muted'>… and {more:,} more (all checked: {theme.esc(status)})</span>"
 
 
 def _attack_link(url) -> str:
@@ -33,8 +34,10 @@ def _kill_chain(stages: list[dict]) -> str:
         filled = s["support"] in ("strong", "weak")
         background = f"{color}22" if filled else "rgba(17,26,46,.6)"
         border = f"{color}" if filled else "#22314F"
-        label = {"strong": "Possible · strong support", "weak": "Possible · weak support",
-                 "unmapped": "Unmapped", "no_hypothesis": "No hypothesis"}[s["support"]]
+        label = {"strong": "Strongly supported", "weak": "Weakly supported",
+                 "unmapped": "Unknown (unmapped)", "no_hypothesis": "Not observed"}[s["support"]]
+        if s["support"] == "strong" and s.get("reviewed_evidence"):
+            label = "Strong · analyst-reviewed evidence"
         cells.append(
             f"<div class='sx-kc-stage' style='background:{background};border-color:{border}'>"
             f"<div class='sx-kc-order'>Stage {theme.esc(s['order'] or '')}</div>"
@@ -42,7 +45,7 @@ def _kill_chain(stages: list[dict]) -> str:
             f"<div style='color:{color if filled else '#64748B'};font-size:.74rem;font-weight:600'>"
             f"{theme.esc(label)}</div>"
             f"<div class='sx-muted' style='font-size:.7rem;margin-top:.25rem'>"
-            f"{len(s['evidence'])} evidence ref(s)</div></div>"
+            f"{s.get('evidence_total', len(s['evidence'])):,} evidence ref(s)</div></div>"
         )
     return f"<div class='sx-kc'>{''.join(cells)}</div>"
 
@@ -58,8 +61,9 @@ def render() -> None:
         theme.empty("No incidents stored yet.")
         return
     incident_id = incident_picker(incidents)
-    fw = fetch(f"/api/incidents/{incident_id}/frameworks")
-    theme.html_block(LEGEND)
+    fw = fetch(f"/api/incidents/{incident_id}/frameworks", max_evidence=MAX_EVIDENCE)
+    st.caption("Nothing on this page is confirmed. Only an analyst can confirm a finding after "
+               "reviewing the evidence.")
 
     theme.section(f"Cyber Kill Chain · {incident_id} v{fw['version']}")
     theme.html_block(_kill_chain(fw["kill_chain"]))
@@ -73,7 +77,7 @@ def render() -> None:
             if not s["evidence"]:
                 continue
             theme.html_block(f"<b>{theme.esc(s['name'])}</b> {theme.support_badge(s['support'])}<br>"
-                             + "".join(theme.ref_chip(e) for e in s["evidence"]))
+                             + "".join(theme.ref_chip(e) for e in s["evidence"]) + _more(s))
 
     theme.section("Candidate ATT&CK techniques")
     if not fw["techniques"]:
@@ -94,10 +98,14 @@ def render() -> None:
                         f"<div class='sx-rec-action'>Possible {theme.esc(t['technique_id'])} · "
                         f"{theme.esc(t['name'])}{link}</div>"
                         + theme.support_badge(t["support"])
+                        + (theme.badge("analyst-reviewed evidence", theme.SUPPORT_COLORS["reviewed"])
+                           if t.get("reviewed_evidence") else "")
+                        + theme.badge(f"{t.get('evidence_total', len(t['evidence'])):,} evidence reference(s)",
+                                      "#475569")
                         + "".join(theme.badge(f"Tactic: {x}", "#818CF8") for x in t["tactics"])
                         + f"<div class='sx-muted' style='margin:.3rem 0'>Kill Chain stages this technique may "
                           f"point to (O-1 knowledge base): {theme.esc(stages)}</div>"
-                        + "".join(theme.ref_chip(e) for e in t["evidence"])
+                        + "".join(theme.ref_chip(e) for e in t["evidence"]) + _more(t)
                         + ("" if t["in_knowledge_base"] else
                            "<div class='sx-muted'>Not in the O-1 knowledge base.</div>")
                     )
