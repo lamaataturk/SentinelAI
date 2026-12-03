@@ -85,11 +85,15 @@ def observations_for(sub: pd.DataFrame) -> list:
         first_by_sig.setdefault(r["signature"], r)
     for r in rows:
         kind = OBSERVATION_RULES[r["signature"]]
-        obs.append(EvidenceObservation(kind, r["alert_id"], f"raw_log:{r['network']}/{r['alert_id']}"))
+        obs.append(EvidenceObservation(kind, r["alert_id"], f"alert:{r['alert_id']}",
+                                       origin="source_alert", verification_status="verified",
+                                       source_id=r.get("ids_source") or "ids_alert"))
         tech = KIND_TECHNIQUE[kind]
         other = next((o for s, o in first_by_sig.items()
                       if s != r["signature"] and KIND_TECHNIQUE[OBSERVATION_RULES[s]] == tech), None)
         if other is not None and tech in STAGE_KIND:
             obs.append(EvidenceObservation(STAGE_KIND[tech], r["alert_id"],
-                                           f"raw_log:{other['network']}/{other['alert_id']}"))
+                                           f"alert:{other['alert_id']}",
+                                           origin="source_alert", verification_status="verified",
+                                           source_id=other.get("ids_source") or "ids_alert"))
     return obs

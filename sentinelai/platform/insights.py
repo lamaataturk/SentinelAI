@@ -16,7 +16,6 @@ import gzip
 import csv
 import json
 import os
-import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
@@ -26,6 +25,7 @@ import pandas as pd
 
 from sentinelai.contracts.features import LABEL_COLUMNS
 from sentinelai.platform.config import ROOT
+from sentinelai.platform.sqlite_read import connect_readonly
 
 EVALUATION_DIR = Path(os.environ.get("SENTINELAI_EVALUATION_DIR", ROOT / "outputs"))
 GRAPH_EDGES = 25          # host pairs drawn per incident (the busiest)
@@ -68,9 +68,12 @@ class Insights:
             if source_summary and source_summary.is_file():
                 source = json.loads(source_summary.read_text(encoding="utf-8"))
         newest = oldest = None
-        if db.exists():
-            with closing(sqlite3.connect(db)) as conn:
-                newest, oldest = conn.execute("SELECT MAX(created_at), MIN(created_at) FROM messages").fetchone()
+        conn = connect_readonly(db)
+        if conn is not None:
+            with closing(conn):
+                has_messages = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone()
+                if has_messages:
+                    newest, oldest = conn.execute("SELECT MAX(created_at), MIN(created_at) FROM messages").fetchone()
         networks = sorted({a["network"] for a in self.service.alerts()}) if db.exists() else []
         modified = datetime.fromtimestamp(db.stat().st_mtime, timezone.utc).isoformat().replace("+00:00", "Z") \
             if db.exists() else None

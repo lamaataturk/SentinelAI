@@ -172,6 +172,19 @@ class MapperTests(unittest.TestCase):
         self.assertEqual(result["candidate_techniques"][0]["support"], "weak")
         self.assertEqual(result["stage_hypotheses"][0]["support"], "weak")
 
+    def test_stage_cannot_reuse_same_artifact_under_another_reference(self):
+        digest = "a" * 64
+        technique = EvidenceObservation("public_app_exploit_verified", "alert-0004",
+                                        "raw_log:request", artifact_sha256=digest)
+        reused_artifact = EvidenceObservation("exploitation_stage", "alert-0004",
+                                              "raw_log:duplicate-copy", artifact_sha256=digest)
+        result = map_alerts(self.select(4), observations=[technique, reused_artifact])
+        self.assertEqual(result["stage_hypotheses"], [])
+        independent = EvidenceObservation("exploitation_stage", "alert-0004",
+                                          "raw_log:response", artifact_sha256="b" * 64)
+        result = map_alerts(self.select(4), observations=[technique, independent])
+        self.assertEqual(result["stage_hypotheses"][0]["stage"], "exploitation")
+
     def test_projection_validates_and_is_deterministic(self):
         incident = read_fixture("incident_updates.json")[1]
         grouped = [self.alerts[alert_id] for alert_id in incident["alert_ids"]]

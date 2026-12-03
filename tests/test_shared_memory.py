@@ -130,3 +130,14 @@ def test_write_many_is_all_or_nothing(memory, messages):
     with pytest.raises(sqlite3.IntegrityError):
         memory.write_many([messages[3], messages[0]])      # duplicate ID in the batch
     assert len(memory.read()) == 3                          # nothing from the failed batches
+
+
+def test_investigation_observations_append_provenance_without_replacing_artifacts(memory):
+    first = {"kind": "exploitation_stage", "alert_id": "alert-1",
+             "evidence_ref": "raw_log:case/request", "origin": "analyst_observation",
+             "verification_status": "verified", "source_id": "analyst-1", "artifact_sha256": "a" * 64}
+    memory.add_investigation_observations([first])
+    assert memory.investigation_observations()[0]["artifact_sha256"] == "a" * 64
+    with pytest.raises(ValueError, match="Conflicting artifact digest"):
+        memory.add_investigation_observations([{**first, "artifact_sha256": "b" * 64}])
+    assert memory.investigation_observations()[0]["artifact_sha256"] == "a" * 64

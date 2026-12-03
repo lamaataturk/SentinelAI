@@ -6,17 +6,22 @@ from functools import lru_cache
 from ipaddress import ip_address
 from pathlib import Path
 import json
+import re
 
 from sentinelai.contracts.messages import SCHEMA_VERSION, validate_message
 
 
 @dataclass(frozen=True)
 class EvidenceObservation:
-    """A reviewed telemetry finding linked to an alert in the incident."""
+    """A provenance-tagged observation linked to an alert in the incident."""
 
     kind: str
     alert_id: str
     evidence_ref: str
+    origin: str = "analyst_observation"
+    verification_status: str = "verified"
+    source_id: str = "analyst"
+    artifact_sha256: str | None = None
 
 
 # The caller derives these observations from telemetry or analyst review.
@@ -99,14 +104,27 @@ def _incident_alerts(alerts):
 def _index_observations(observations, alerts):
     index = defaultdict(lambda: defaultdict(set))
     for item in observations:
+        if item.origin not in {"raw_telemetry", "source_alert", "analyst_observation", "synthetic_demo", "unverified_legacy"}:
+            raise ValueError(f"Unknown evidence origin: {item.origin}")
+        if item.verification_status not in {"verified", "unverified"}:
+            raise ValueError(f"Unknown evidence verification status: {item.verification_status}")
+        if item.artifact_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", item.artifact_sha256):
+            raise ValueError("Observation artifact_sha256 must be a lowercase SHA-256 digest")
+        if item.origin == "synthetic_demo" or item.verification_status != "verified":
+            continue
         if item.kind not in _OBSERVATION_KINDS:
             raise ValueError(f"Unknown observation kind: {item.kind}")
         if item.alert_id not in alerts:
             raise ValueError(f"Observation references an alert outside the incident: {item.alert_id}")
         prefix, _, log_id = item.evidence_ref.partition(":")
-        if prefix != "raw_log" or not log_id.strip():
-            raise ValueError("Observations require a nonempty raw_log reference")
-        index[item.alert_id][item.kind].add(item.evidence_ref)
+        expected_prefix = "alert" if item.origin == "source_alert" else "raw_log"
+        if prefix != expected_prefix or not log_id.strip():
+            raise ValueError(f"{item.origin} observations require a nonempty {expected_prefix} reference")
+        if prefix == "alert" and log_id not in alerts:
+            raise ValueError(f"Source alert reference is outside the incident: {log_id}")
+        if item.origin == "unverified_legacy":
+            continue
+        index[item.alert_id][item.kind].add((item.evidence_ref, item.origin, item.artifact_sha256))
     return index
 
 
@@ -217,8 +235,14 @@ def _map_observations(alert, observed, rules, techniques, stages, scan_source, d
             continue
         undeclared_scan = technique == "T1595" and scan_source == "undeclared"
         rule = rules[technique]
-        weak_logs = observed.get(weak_kind, set())
-        strong_logs = observed.get(strong_kind, set())
+        weak_entries = observed.get(weak_kind, set())
+        strong_entries = observed.get(strong_kind, set())
+        weak_logs = {ref for ref, _, _ in weak_entries}
+        # Strong findings require an explicit analyst-reviewed observation. Raw telemetry
+        # can corroborate weak hypotheses but needs a source-specific mapping adapter before
+        # it can satisfy strong technique evidence.
+        strong_logs = {ref for ref, origin, _ in strong_entries if origin == "analyst_observation"}
+        stage_logs = observed.get(stage_kind, set()) if stage_kind else set()
         dns_hits = set()
         if technique == "T1048" and alert["dst_port"] == 53 and alert["protocol"] in (6, 17):
             required = set(rule["detection_rule_ids"])
@@ -235,7 +259,10 @@ def _map_observations(alert, observed, rules, techniques, stages, scan_source, d
 
         if stage_kind is None or undeclared_scan:
             continue
-        independent_logs = observed.get(stage_kind, set()) - refs - weak_logs
+        technique_hashes = {digest for _, _, digest in weak_entries | strong_entries if digest}
+        independent_logs = {ref for ref, _, digest in stage_logs
+                            if ref not in refs and ref not in weak_logs and
+                            (not digest or digest not in technique_hashes)}
         if independent_logs:
             _record_stage(stages, rule, stage, support, refs | independent_logs)
 

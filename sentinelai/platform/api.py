@@ -175,6 +175,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def incident_versions(incident_id: str = Path(pattern=INCIDENT_ID)):
         return service.incident_versions(incident_id)
 
+    @app.get("/api/incidents/{incident_id}/evidence", tags=["incidents"])
+    def incident_evidence(incident_id: str = Path(pattern=INCIDENT_ID),
+                          version: int | None = Query(None, ge=1),
+                          limit: int = Query(100, ge=1, le=1000),
+                          offset: int = Query(0, ge=0)):
+        return service.incident_evidence(incident_id, version, limit=limit, offset=offset)
+
+    @app.get("/api/incidents/{incident_id}/signals", tags=["incidents"])
+    def incident_signals(incident_id: str = Path(pattern=INCIDENT_ID),
+                         version: int | None = Query(None, ge=1),
+                         limit: int = Query(100, ge=1, le=1000),
+                         offset: int = Query(0, ge=0)):
+        return service.incident_signals(incident_id, version, limit=limit, offset=offset)
+
+    @app.get("/api/incidents/{incident_id}/findings", tags=["incidents"])
+    def incident_findings(incident_id: str = Path(pattern=INCIDENT_ID),
+                          version: int | None = Query(None, ge=1),
+                          limit: int = Query(100, ge=1, le=1000),
+                          offset: int = Query(0, ge=0)):
+        return service.incident_findings(incident_id, version, limit=limit, offset=offset)
+
     @app.get("/api/incidents/{incident_id}/alerts", tags=["incidents"])
     def incident_alerts(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1),
                         limit: int | None = Query(None, ge=1, le=5000), offset: int = Query(0, ge=0),

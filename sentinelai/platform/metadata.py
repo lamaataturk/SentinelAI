@@ -12,6 +12,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from sentinelai.platform.sqlite_read import connect_readonly
 
 DATA_SOURCES = ("fixtures", "agents")
 
@@ -30,17 +31,19 @@ def _connect(db_path) -> sqlite3.Connection:
 
 
 def get_meta(db_path, key: str) -> str | None:
-    if not Path(db_path).exists():
-        return None
-    with closing(_connect(db_path)) as conn:
-        row = conn.execute("SELECT value FROM platform_meta WHERE key = ?", (key,)).fetchone()
-    return row[0] if row else None
+    return all_meta(db_path).get(key)
 
 
 def all_meta(db_path) -> dict[str, str]:
+    """Read without creating anything: a database with no metadata table has no metadata."""
     if not Path(db_path).exists():
         return {}
-    with closing(_connect(db_path)) as conn:
+    conn = connect_readonly(db_path)
+    if conn is None:
+        return {}
+    with closing(conn):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_meta'").fetchone() is None:
+            return {}
         return dict(conn.execute("SELECT key, value FROM platform_meta ORDER BY key"))
 
 
@@ -59,7 +62,10 @@ def message_count(db_path) -> int:
     """Number of agent messages in the file (0 if the file or table does not exist)."""
     if not Path(db_path).exists():
         return 0
-    with closing(sqlite3.connect(db_path)) as conn:
+    conn = connect_readonly(db_path)
+    if conn is None:
+        return 0
+    with closing(conn):
         exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
         ).fetchone()
