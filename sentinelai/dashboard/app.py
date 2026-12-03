@@ -57,9 +57,6 @@ with st.sidebar:
         )
     except ApiError:
         theme.html_block(theme.badge("API offline", "#EF4444"))
-    theme.html_block(f'<div class="sx-muted" style="margin-top:.5rem">API: {theme.esc(api.base_url)}<br>'
-                     "Advice only: approving a recommendation records a decision and executes nothing."
-                     "<br>No authentication (local prototype).</div>")
     if st.button("Refresh data"):
         st.rerun()
 

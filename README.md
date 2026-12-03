@@ -8,6 +8,16 @@ SentinelAI is an **academic, defensive decision-support prototype**. It suggests
 
 ---
 
+## Run the dashboard on real data
+
+After the live pipeline has run (`scripts/run_live_pipeline.py`, output in `outputs/final_live/<network>/`):
+
+```
+python scripts/run_platform.py --network fox
+```
+
+Any test network works (fox, harrison, wardbeck, wheeler, wilson). This is live mode on that network's real agent output, with `flow:` references checked against its feature file; no demo banner is shown. Stop any running copy first: the launcher refuses ports that are already in use.
+
 ## Quick start (demo with fixtures)
 
 ```
