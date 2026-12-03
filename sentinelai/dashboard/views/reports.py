@@ -46,7 +46,7 @@ def _validation_panel(v: dict) -> None:
 
 
 def _generate(sys_info: dict, reports: list[dict]) -> None:
-    current = fetch("/api/assessments", current_only="true")["items"]
+    current = fetch("/api/assessments", current_only="true", max_refs=30)["items"]
     reported = {r["assessment_id"] for r in reports if r["generated"]}
     with st.expander("Generate a report with the Reporting Agent", expanded=not reports):
         if not current:

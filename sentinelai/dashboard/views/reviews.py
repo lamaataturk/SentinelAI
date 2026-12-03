@@ -73,7 +73,7 @@ def render() -> None:
     with c1:
         analyst = st.text_input("Analyst name (self-reported, not authenticated)", key="rv-analyst",
                                 max_chars=100)
-    assessments = [a for a in fetch("/api/assessments", current_only="true")["items"] if a["recommendations"]]
+    assessments = [a for a in fetch("/api/assessments", current_only="true", max_refs=30)["items"] if a["recommendations"]]
     if not assessments:
         theme.empty("No current assessment has recommendations to review.")
     else:
@@ -103,7 +103,9 @@ def render() -> None:
             theme.html_block("<div class='sx-muted' style='margin-top:.35rem'>Severity reasons: "
                              + theme.esc(" · ".join(a["severity_reasons"])) + "</div>"
                              + "<div style='margin-top:.35rem'>"
-                             + "".join(theme.chip(r) for r in a["evidence_refs"]) + "</div>")
+                             + "".join(theme.chip(r) for r in a["evidence_refs"])
+                             + (f" <span class='sx-muted'>… and {a['evidence_refs_total'] - len(a['evidence_refs']):,} more</span>"
+                                if a["evidence_refs_total"] > len(a["evidence_refs"]) else "") + "</div>")
 
         for rec in a["recommendations"]:
             _recommendation(a, rec, analyst)

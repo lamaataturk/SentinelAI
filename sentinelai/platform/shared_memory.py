@@ -94,6 +94,14 @@ class SharedMemory:
                 for row in conn.execute(query, params)
             ]
 
+    def message_ids(self, message_type):
+        """IDs of every stored message of one type (no message bodies are parsed)."""
+        if message_type not in MESSAGE_TYPES:
+            raise ValueError("Unknown message type")
+        with closing(self._connect()) as conn:
+            return {row[0] for row in conn.execute(
+                "SELECT message_id FROM messages WHERE message_type = ?", (message_type,))}
+
     def get(self, message_id):
         with closing(self._connect()) as conn:
             row = conn.execute(

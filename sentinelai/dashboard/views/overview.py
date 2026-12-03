@@ -64,6 +64,10 @@ def _stage_chart(stage_support: dict) -> alt.Chart:
     ).properties(height=280, width="container")
 
 
+def validation_note(validation: dict) -> str:
+    return "evidence check passed" if validation["valid"] else f"{len(validation['errors'])} evidence problem(s)"
+
+
 def render() -> None:
     sys_info = system()
     theme.header("Security Operations Overview",
@@ -75,22 +79,25 @@ def render() -> None:
     stats = fetch("/api/stats")
     validation = fetch("/api/validation")
 
-    cols = st.columns(5)
-    with cols[0]:
-        theme.metric("Alerts", stats["total_alerts"], "stored Alert messages", "#38BDF8")
-    with cols[1]:
-        theme.metric("Incidents", stats["total_incidents"],
-                     f"{stats['incident_versions']} versions in total", "#818CF8")
-    with cols[2]:
-        theme.metric("High / Critical", stats["high_or_critical_incidents"],
-                     "current assessments", theme.SEVERITY_COLORS["High"])
-    with cols[3]:
-        theme.metric("Pending reviews", stats["recommendations_pending"],
-                     f"{stats['recommendations_approved']} approved · {stats['recommendations_rejected']} rejected",
-                     "#FBBF24")
-    with cols[4]:
-        theme.metric("Reports", stats["reports_generated"],
-                     f"of {stats['report_requests']} report request(s)", "#34D399")
+    theme.section("How SentinelAI processed this data")
+    detectors = stats["detector_distribution"]
+    methods = {"rf": "Random Forest", "rules": "rules", "hybrid": "both", "ids": "IDS"}
+    severity = stats["severity_distribution"]
+    theme.flow([
+        ("Step 1", "Detection Agent", f"{stats['total_alerts']:,}", "alerts · " + " · ".join(
+            f"{methods.get(k, k)} {v:,}" for k, v in sorted(detectors.items(), key=lambda kv: -kv[1])), "#38BDF8"),
+        ("Step 2", "Investigation Agent", f"{stats['total_incidents']:,}",
+         f"incidents · {stats['alerts_in_incidents']:,} alerts grouped · "
+         f"{stats['alerts_not_in_incidents']:,} routine background", "#818CF8"),
+        ("Step 3", "Response Agent", f"{stats['total_assessments']:,}", "assessments · " + " · ".join(
+            f"{s} {severity.get(s, 0)}" for s in ("Critical", "High", "Medium", "Low") if severity.get(s)),
+         theme.SEVERITY_COLORS["High"] if stats["high_or_critical_incidents"] else "#FBBF24"),
+        ("Step 4", "Reporting Agent", f"{stats['reports_generated']:,}",
+         f"reports · {validation_note(validation)}", "#34D399"),
+        ("Step 5", "Analyst review", f"{stats['recommendations_pending']:,}",
+         f"pending · {stats['recommendations_approved']} approved · {stats['recommendations_rejected']} rejected",
+         "#FBBF24"),
+    ])
 
     if stats["total_alerts"] == 0 and stats["total_incidents"] == 0:
         st.write("")
@@ -101,6 +108,9 @@ def render() -> None:
     with left:
         theme.section("Severity distribution")
         st.altair_chart(_severity_chart(stats["severity_distribution"]))
+        if not any(severity.get(s) for s in ("Medium", "High", "Critical")):
+            st.caption("All incidents are Low: detector evidence alone is weak under the severity policy. "
+                       "Medium or higher needs evidence an analyst has reviewed.")
     with right:
         theme.section("Alert activity over time")
         if stats["alert_activity"]["items"]:

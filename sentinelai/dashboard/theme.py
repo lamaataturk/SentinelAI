@@ -92,7 +92,16 @@ h1, h2, h3 { letter-spacing: -0.01em; }
 .st-key-report-view h3 { font-size:.98rem !important; color:#C7D2FE; }
 .st-key-report-view p, .st-key-report-view li { font-size:.9rem; }
 .sx-kc { margin-bottom:.4rem; }
-@media (max-width: 900px) { .sx-kc { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+.sx-flow { display:flex; align-items:stretch; gap:.35rem; margin:.2rem 0 .6rem 0; }
+.sx-flow-step { flex:1 1 0; background:var(--sx-panel); border:1px solid var(--sx-border); border-radius:12px;
+  padding:.7rem .8rem; min-width:0; }
+.sx-flow-arrow { align-self:center; color:var(--sx-muted); font-size:1.2rem; }
+.sx-flow-num { font-size:.68rem; color:var(--sx-muted); text-transform:uppercase; letter-spacing:.07em; }
+.sx-flow-name { font-size:.92rem; font-weight:650; color:var(--sx-text); margin:.1rem 0 .3rem 0; }
+.sx-flow-value { font-size:1.45rem; font-weight:700; }
+.sx-flow-note { color:var(--sx-muted); font-size:.76rem; margin-top:.15rem; }
+@media (max-width: 900px) { .sx-kc { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .sx-flow { flex-direction:column; } .sx-flow-arrow { transform:rotate(90deg); } }
 </style>
 """
 
@@ -155,6 +164,15 @@ def metric(label: str, value, note: str = "", color: str = "#38BDF8") -> None:
         f'<div class="sx-metric-label">{esc(label)}</div><div class="sx-metric-value">{esc(value)}</div>'
         + (f'<div class="sx-metric-note">{esc(note)}</div>' if note else "") + "</div>"
     )
+
+
+def flow(steps: list[tuple[str, str, str, str, str]]) -> None:
+    """Steps joined by arrows; each step is (number, name, value, note, colour)."""
+    cards = [f'<div class="sx-flow-step"><div class="sx-flow-num">{esc(num)}</div>'
+             f'<div class="sx-flow-name">{esc(name)}</div>'
+             f'<div class="sx-flow-value" style="color:{color}">{esc(value)}</div>'
+             f'<div class="sx-flow-note">{esc(note)}</div></div>' for num, name, value, note, color in steps]
+    html_block('<div class="sx-flow">' + '<div class="sx-flow-arrow">→</div>'.join(cards) + "</div>")
 
 
 def banner(text: str, kind: str = "info") -> None:

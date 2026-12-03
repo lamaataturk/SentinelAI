@@ -185,6 +185,17 @@ All responses are JSON. Lists are `{"items": [...], "total": n}`. Errors are `{"
 | GET | `/api/reports/{request_id}/download` | Markdown file download |
 | GET | `/api/validation` | EvidenceValidator result + limitations |
 
+Options for large incidents (a real AIT incident can hold 50,000+ alerts); without them the responses are unchanged:
+
+| Endpoint | Option | Effect |
+|---|---|---|
+| `/api/alerts` | `kind`, `severity` (`Low`…`Critical`, `none`), `sort=score` | filter by alert type or by the alert's incident severity; highest RF score first. Every item has `kind` and `incident_severity`; `kind_counts` gives the types |
+| `/api/incidents/{id}` | `compact=true` | lists cut to 50 items with their totals; `link_summary` and a sample of `weak_links` instead of every link |
+| `/api/incidents/{id}/alerts` | `limit`, `offset`, `sort=score`, `detector`, `kind` | one page of alerts; `detector_counts` and `kind_counts` for the whole incident |
+| `/api/incidents/{id}/timeline` | `max_events` | above that many alerts: `buckets` (alerts per period and type) and `story` (each alert type in order of first appearance) |
+| `/api/incidents/{id}/frameworks` | `max_evidence` | at most that many references listed per technique or stage; every reference is still checked and counted in `evidence_total` / `evidence_status` |
+| `/api/assessments`, `/api/incidents/{id}/assessments` | `max_refs` | evidence lists cut to that many references, with `evidence_refs_total` |
+
 Example review:
 
 ```
@@ -197,9 +208,9 @@ POST /api/reviews
 
 | Page | Shows |
 |---|---|
-| Overview | Status, demo indicator, metric cards, severity chart, alert activity, detection methods, Kill Chain stage hypotheses, incidents with "Investigate" links, validation status |
-| Alerts | Search and filters (text, method, IP, RF score), table, alert details with evidence status and linked incidents |
-| Incident Investigation | Incident and version picker, timeline, related alerts, severity justification, recommendations with review status, uncertainty, weak links, benign explanations from the O-1 knowledge base |
+| Overview | How the data moved through the program (Detection → Investigation → Response → Reporting → analyst, with the count at each step), severity chart, alert activity, detection methods, Kill Chain stage hypotheses, incidents with "Investigate" links, validation status |
+| Alerts | Search and filters (text, alert type, detection method, incident severity, IP, minimum RF score), ordered by highest RF score or time, 100 per page; the table shows each alert's type in plain words, its RF score as a bar, and its incident and severity; alert details with evidence status |
+| Incident Investigation | Incident and version picker; timeline (one point per alert, or for large incidents alerts over time by type plus the attack in order of first appearance); related alerts 100 per page, ordered by RF score and filterable by type; severity justification, recommendations with review status, uncertainty, weak links, benign explanations from the O-1 knowledge base |
 | ATT&CK & Kill Chain | Observation / hypothesis / confirmed legend, 7-stage Kill Chain strip, techniques grouped by strong and weak support, evidence status per reference |
 | Incident Reports | Report list, Markdown viewer, download, "generate report" (Reporting Agent), current evidence validation and its limitations |
 | Human Review | Recommendations of current assessments with justification, approve/reject with comment, decision history |
