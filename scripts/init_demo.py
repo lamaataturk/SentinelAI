@@ -62,7 +62,7 @@ def initialise(db_path: Path, reports_dir: Path, fixtures_dir: Path = FIXTURES_D
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
     memory = SharedMemory(str(db_path))
-    ReviewStore(str(db_path))  # create the review table so the API finds it
+    ReviewStore(str(db_path)).initialize()  # create the review table explicitly (opening creates nothing)
     set_meta(db_path, "data_source", "fixtures")
 
     added = skipped = 0

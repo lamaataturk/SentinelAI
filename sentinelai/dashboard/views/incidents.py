@@ -356,6 +356,94 @@ def _assessment(inc: dict, current: dict | None, incident_id: str) -> None:
                    + ", ".join(f"v{a['incident_version']} {a['severity']} ({a['policy_rule_id']})" for a in outdated))
 
 
+KIND_LABELS = {
+    "observed_fact": ("Observed fact", "#E2E8F0"),
+    "verified_detection": ("Verified detection evidence", "#22D3EE"),
+    "model_observation": ("Model observation (not an alert)", "#A78BFA"),
+    "statistical_deviation": ("Statistical deviation", "#A78BFA"),
+    "hypothesis": ("Hypothesis to check", "#EAB308"),
+    "analyst_conclusion": ("Analyst conclusion", "#22C55E"),
+}
+
+
+def _investigation(incident_id: str, version: int) -> None:
+    """The structured investigation workflow: every statement labelled by what kind of knowledge it is."""
+    inv = fetch(f"/api/incidents/{incident_id}/investigation", version=version)
+    theme.banner("Each statement says what it is: observed facts and verified detections come from stored "
+                 "alerts; model observations and deviations come from the label-free behavioural baseline and "
+                 "are not alerts; hypotheses are things to check, not conclusions.", "info")
+    concl = inv.get("conclusion")
+    if concl:
+        with st.container(border=True):
+            theme.html_block(theme.badge("Workflow summary (not an analyst decision)", "#EAB308")
+                             + theme.badge(f"Uncertainty: {concl['uncertainty']}", "#94A3B8") + "<br>"
+                             + theme.esc(concl["statement"]) + "<br><span class='sx-muted'>Why uncertain: "
+                             + theme.esc("; ".join(concl["uncertainty_reasons"])) + "</span>")
+    la, lf = inv.get("linked_alerts", {}), inv.get("linked_findings", {})
+    if la:
+        theme.kv([("Linked alerts", f"{la['stored']:,} stored of {la['referenced']:,} referenced"
+                   + (f" ({la['missing']:,} missing from the store)" if la["missing"] else "")),
+                  ("Linked findings", ("findings file not available" if not lf.get("available") else
+                                       f"{lf['on_incident_hosts']} on incident hosts, {lf['on_peer_hosts']} on peers; "
+                                       f"links {lf['links_by_relation'] or 'none'} (strength {lf['links_by_level'] or 'n/a'})"))])
+    sections = [("Observed facts", "observed_facts"), ("Existing detection explanations", "verified_detection_evidence"),
+                ("Behavioural findings near this incident", "model_observations"),
+                ("Observations no alert explains", "unexplained_observations"),
+                ("Repeated behaviour", "repeated_behaviour"), ("Conflicting evidence", "conflicting_evidence"),
+                ("Across hosts and time", "cross_host_and_time"), ("Hypotheses", "hypotheses"),
+                ("Statistical deviations", "statistical_deviations"), ("Analyst conclusions", "analyst_conclusions")]
+    for title, key in sections:
+        items = inv.get(key) or []
+        theme.section(f"{title} ({len(items)})")
+        if not items:
+            theme.empty("Nothing here.")
+            continue
+        for s in items[:20]:
+            label, color = KIND_LABELS.get(s["kind"], (s["kind"], "#64748B"))
+            refs = f" <span class='sx-muted'>· {s['evidence_refs_total']:,} evidence ref(s)</span>" \
+                if s.get("evidence_refs_total") else ""
+            check = f"<br><span class='sx-muted'>Check: {theme.esc(s['check'])}</span>" if s.get("check") else ""
+            counter = (f"<br><span class='sx-muted'>Against: {theme.esc('; '.join(s['counter_evidence']))}</span>"
+                       if s.get("counter_evidence") else "")
+            theme.html_block(theme.badge(label, color) + " " + theme.esc(s["statement"]) + refs + check + counter)
+    tl = inv.get("timeline")
+    if tl:
+        theme.section(f"Timeline ({tl['events_total']} events{', alerts grouped per 15 min' if tl['grouped'] else ''})")
+        st.caption(tl["order_note"])
+        st.dataframe(pd.DataFrame([{
+            "time": e["time"], "type": e["type"], "evidence type": e["evidence_type"], "host": e.get("host") or
+            ", ".join(e.get("hosts", {})), "what": e.get("finding_id") or e.get("alert_id") or
+            ", ".join(f"{k} ({v})" for k, v in e.get("alert_types", {}).items()),
+            "alerts / flows": e.get("alerts") or e.get("flows") or 1} for e in tl["events"]]),
+            hide_index=True, use_container_width=True, height=260)
+    ind = inv.get("attack_indicators")
+    if ind:
+        theme.section("Attack indicators (from detections and the incident's mapper, not from findings)")
+        theme.kv([("Rules fired", ", ".join(f"{k} ({v:,})" for k, v in ind["rules_fired"].items()) or "none"),
+                  ("Top destination ports", ", ".join(f"{k} ({v:,})" for k, v in ind["top_destination_ports"].items())),
+                  ("Destinations", f"{ind['distinct_destination_hosts']:,} hosts, {ind['distinct_destination_ports']:,} ports"),
+                  ("Mapper candidates", ", ".join(f"{t.get('technique_id')} ({t.get('support')})"
+                                                  for t in ind["candidate_techniques"]) or "none")])
+    tel = inv.get("telemetry")
+    if tel:
+        theme.section("Telemetry available to this investigation")
+        theme.html_block(" ".join(theme.badge(k.replace("_", " "), "#22C55E" if v["available"] else "#64748B")
+                                  for k, v in tel.items())
+                         + "<br><span class='sx-muted'>Grey sources are not in this dataset; nothing is inferred "
+                           "for them.</span>")
+    theme.section("Missing evidence")
+    for m in inv["missing_evidence"]:
+        theme.html_block("• " + theme.esc(m))
+    conf = inv["confidence"]
+    theme.section("Confidence and uncertainty")
+    theme.kv([("Incident confidence", str(conf["incident_confidence"])),
+              ("Behavioural support", conf["behavioral_support"]),
+              ("Uncertainty", "; ".join(conf["uncertainty"]) or "none recorded")])
+    if inv["related_finding_ids"]:
+        if st.button("Open behavioural findings", key="open-findings"):
+            nav.go("findings")
+
+
 def render() -> None:
     sys_info = system()
     theme.header("Incident Investigation",
@@ -399,7 +487,7 @@ def render() -> None:
         st.write("")
         _five_questions(inc, current, timeline, graph)
 
-    tabs = ["Story", "Relationships", "Reasoning", "Alerts & evidence", "Assessment"]
+    tabs = ["Story", "Relationships", "Reasoning", "Alerts & evidence", "Investigation", "Assessment"]
     step = st.radio("View", tabs, horizontal=True, key="inc-step", label_visibility="collapsed")
     if step == "Story":
         _story(inc, timeline)
@@ -409,5 +497,7 @@ def render() -> None:
         _reasoning(inc, graph)
     elif step == "Alerts & evidence":
         _alerts_and_evidence(inc, incident_id, version)
+    elif step == "Investigation":
+        _investigation(incident_id, version)
     else:
         _assessment(inc, current, incident_id)

@@ -4,28 +4,52 @@ import sqlite3
 from contextlib import closing
 
 from sentinelai.contracts.messages import MESSAGE_TYPES, validate_message
+from sentinelai.platform.sqlite_access import connect_readonly, table_exists
+
+_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS messages (
+        message_id TEXT PRIMARY KEY NOT NULL,
+        message_type TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        producer TEXT NOT NULL,
+        body TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_type
+        ON messages(message_type);
+"""
 
 
 class SharedMemory:
+    """Append-only message store in one SQLite file.
+
+    Opening a SharedMemory creates nothing. The ``messages`` table is created by
+    ``initialize()`` or by the first ``write``/``write_many``; every read works on a
+    read-only connection and answers "no messages" for a missing file or table, so
+    reading a run's database never changes it.
+    """
+
     def __init__(self, db_path="sentinelai.db"):
         self.db_path = db_path
 
+    def initialize(self):
+        """Create the messages table and its index if they do not exist (explicit write)."""
         with closing(self._connect()) as conn, conn:
-            conn.executescript("""
-                CREATE TABLE IF NOT EXISTS messages (
-                    message_id TEXT PRIMARY KEY NOT NULL,
-                    message_type TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    producer TEXT NOT NULL,
-                    body TEXT NOT NULL
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_messages_type
-                    ON messages(message_type);
-            """)
+            conn.executescript(_SCHEMA)
+        return self
 
     def _connect(self):
         return sqlite3.connect(self.db_path)
+
+    def _read_connection(self):
+        """Read-only connection, or None when the file or the messages table does not exist."""
+        conn = connect_readonly(self.db_path)
+        if conn is None:
+            return None
+        if not table_exists(conn, "messages"):
+            conn.close()
+            return None
+        return conn
 
     def write(self, message):
         if not isinstance(message, dict):
@@ -41,6 +65,7 @@ class SharedMemory:
             raise ValueError("; ".join(errors))
 
         with closing(self._connect()) as conn, conn:
+            conn.executescript(_SCHEMA)
             conn.execute(
                 "INSERT INTO messages VALUES (?, ?, ?, ?, ?)",
                 (
@@ -73,6 +98,7 @@ class SharedMemory:
                          message["created_at"], message["producer"], body))
 
         with closing(self._connect()) as conn, conn:
+            conn.executescript(_SCHEMA)
             conn.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?)", rows)
 
     def read(self, message_type=None):
@@ -88,7 +114,10 @@ class SharedMemory:
 
         query += " ORDER BY rowid"
 
-        with closing(self._connect()) as conn:
+        conn = self._read_connection()
+        if conn is None:
+            return []
+        with closing(conn):
             return [
                 json.loads(row[0])
                 for row in conn.execute(query, params)
@@ -98,12 +127,18 @@ class SharedMemory:
         """IDs of every stored message of one type (no message bodies are parsed)."""
         if message_type not in MESSAGE_TYPES:
             raise ValueError("Unknown message type")
-        with closing(self._connect()) as conn:
+        conn = self._read_connection()
+        if conn is None:
+            return set()
+        with closing(conn):
             return {row[0] for row in conn.execute(
                 "SELECT message_id FROM messages WHERE message_type = ?", (message_type,))}
 
     def get(self, message_id):
-        with closing(self._connect()) as conn:
+        conn = self._read_connection()
+        if conn is None:
+            return None
+        with closing(conn):
             row = conn.execute(
                 "SELECT body FROM messages WHERE message_id = ?",
                 (message_id,),

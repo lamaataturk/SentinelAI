@@ -37,6 +37,9 @@ ALERT_ID = r"^alert-[A-Za-z0-9_.-]{1,120}$"
 INCIDENT_ID = r"^inc-[A-Za-z0-9_.-]{1,120}$"
 ASSESSMENT_ID = r"^assess-[A-Za-z0-9_.-]{1,120}$"
 REPORT_ID = r"^repreq-[A-Za-z0-9_-]{1,120}$"
+FINDING_ID = r"^fnd-[A-Za-z0-9_-]{1,120}$"
+FINDING_CATEGORIES = ("explained_by_alerts", "overlaps_alerts", "unexplained_suspicious",
+                      "unusual_likely_benign", "insufficient_evidence")
 
 
 class ReviewIn(BaseModel):
@@ -193,6 +196,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def incident_frameworks(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1),
                             max_evidence: int | None = Query(None, ge=1, le=5000)):
         return service.incident_frameworks(incident_id, version, max_evidence=max_evidence)
+
+    @app.get("/api/incidents/{incident_id}/investigation", tags=["incidents"])
+    def incident_investigation(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1)):
+        return service.incident_investigation(incident_id, version)
+
+    # --------------------------------------------------------- behavioural findings
+    @app.get("/api/findings", tags=["findings"])
+    def findings(network: str | None = Query(None, max_length=100),
+                 category: Literal[FINDING_CATEGORIES] | None = None,
+                 host: str | None = Query(None, max_length=100),
+                 limit: int | None = Query(None, ge=1, le=5000), offset: int = Query(0, ge=0),
+                 sort: Literal["start", "score", "flows", "unalerted"] = "start",
+                 sustained: bool | None = None, incident_id: str | None = Query(None, pattern=INCIDENT_ID)):
+        return service.list_findings(network=network, category=category, host=host, limit=limit, offset=offset,
+                                     sort=sort, sustained=sustained, incident=incident_id)
+
+    @app.get("/api/findings/{finding_id}", tags=["findings"])
+    def finding(finding_id: str = Path(pattern=FINDING_ID), max_refs: int | None = Query(None, ge=1, le=50000),
+                refs_offset: int = Query(0, ge=0)):
+        return service.get_finding(finding_id, max_refs=max_refs, refs_offset=refs_offset)
+
+    @app.get("/api/findings/{finding_id}/alerts", tags=["findings"])
+    def finding_alerts(finding_id: str = Path(pattern=FINDING_ID), limit: int = Query(50, ge=1, le=1000),
+                       offset: int = Query(0, ge=0)):
+        return service.finding_alerts(finding_id, limit=limit, offset=offset)
 
     @app.get("/api/incidents/{incident_id}/assessments", tags=["incidents"])
     def incident_assessments(incident_id: str = Path(pattern=INCIDENT_ID),

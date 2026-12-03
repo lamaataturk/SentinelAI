@@ -28,6 +28,7 @@ from contextlib import closing
 from uuid import uuid4
 
 from sentinelai.platform.metadata import utc_now
+from sentinelai.platform.sqlite_access import connect_readonly, table_exists
 
 DECISIONS = ("approved", "rejected")
 MAX_COMMENT_LENGTH = 2000
@@ -58,11 +59,7 @@ _COLUMNS = (
 )
 
 
-class ReviewStore:
-    def __init__(self, db_path):
-        self.db_path = db_path
-        with closing(self._connect()) as conn, conn:
-            conn.executescript("""
+_SCHEMA = """
                 CREATE TABLE IF NOT EXISTS human_reviews (
                     review_id TEXT PRIMARY KEY NOT NULL,
                     assessment_id TEXT NOT NULL,
@@ -82,10 +79,31 @@ class ReviewStore:
                     ON human_reviews(assessment_id, recommendation_index);
                 CREATE INDEX IF NOT EXISTS idx_reviews_incident
                     ON human_reviews(incident_id, incident_version);
-            """)
+            """
+
+
+class ReviewStore:
+    """Opening a ReviewStore creates nothing: the table is created by initialize() or
+    by the first recorded decision, and reads use a read-only connection."""
+
+    def __init__(self, db_path):
+        self.db_path = db_path
+
+    def initialize(self):
+        """Create the human_reviews table and indexes if missing (explicit write)."""
+        with closing(self._connect()) as conn, conn:
+            conn.executescript(_SCHEMA)
+        return self
 
     def _connect(self):
         return sqlite3.connect(self.db_path)
+
+    def _read_connection(self):
+        conn = connect_readonly(self.db_path)
+        if conn is not None and not table_exists(conn, "human_reviews"):
+            conn.close()
+            return None
+        return conn
 
     @staticmethod
     def _row(row) -> dict:
@@ -105,11 +123,17 @@ class ReviewStore:
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
         query += " ORDER BY reviewed_at, rowid"
-        with closing(self._connect()) as conn:
+        conn = self._read_connection()
+        if conn is None:
+            return []
+        with closing(conn):
             return [self._row(r) for r in conn.execute(query, params)]
 
     def get(self, review_id: str) -> dict | None:
-        with closing(self._connect()) as conn:
+        conn = self._read_connection()
+        if conn is None:
+            return None
+        with closing(conn):
             row = conn.execute(
                 f"SELECT {', '.join(_COLUMNS)} FROM human_reviews WHERE review_id = ?", (review_id,)
             ).fetchone()
@@ -219,6 +243,7 @@ class ReviewStore:
             "supersedes": previous["review_id"] if previous else None,
         }
         with closing(self._connect()) as conn, conn:
+            conn.executescript(_SCHEMA)
             conn.execute(
                 f"INSERT INTO human_reviews ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})",
                 tuple(review[c] for c in _COLUMNS),
