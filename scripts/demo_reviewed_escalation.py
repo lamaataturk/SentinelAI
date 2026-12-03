@@ -1,4 +1,4 @@
-"""Demo: an analyst's review raises a real incident from Low to Medium.
+"""Legacy offline demonstration with synthetic observation placeholders.
 
     python scripts/demo_reviewed_escalation.py                      # fox
     python scripts/run_platform.py --network fox-reviewed           # show it
@@ -6,26 +6,13 @@
 Works on a COPY of a test network's real agent output (outputs/final_live/<network>),
 written to outputs/final_live/<network>-reviewed. The original run is not changed.
 
-Detector alerts alone give only weak evidence, so every real incident is Low
-(docs/specs/4_response_agent.md). This script adds what an analyst would record after
-reviewing the attack, as reviewed observations on four alerts of the main incident:
+This script selects example alerts using dataset labels and creates placeholder references.
+Those observations are explicitly synthetic and are filtered out before ATT&CK inference.
+It must not be used as an operational review or as real telemetry. Use the normalized
+evidence contract for sourced records.
 
-* scanning confirmed from the attacker's address (T1595 strong + Reconnaissance stage),
-  and that address declared external to the company network;
-* the WordPress upload exploit confirmed (T1190 strong + Exploitation stage);
-* the uploaded web shell confirmed (T1505.003 strong + Installation stage);
-* commands run through the shell confirmed (T1059 strong + Command and Control stage).
-
-Strongly supported evidence gives Medium (SEV-STRONG-EVIDENCE). High would need
-confirmed data theft linked to the attack (SEV-MULTISTAGE-OBJECTIVE). In AIT fox the DNS
-exfiltration is labelled from 15 Jan, three days before the exploit (18 Jan), so it is a
-separate incident and is not attached here: attaching it would fake the result.
-
-Each finding cites its own reviewed log (raw_log:<network>/review-...). The agents then
-run as usual: the Investigation Agent writes version 2 of the incident, the Response
-Agent rates it, and the Reporting Agent writes its report. The demo picks the three
-alerts with AIT's ground-truth labels, standing in for the analyst's knowledge of the
-attack; the agents themselves never read labels.
+No observations from this harness are eligible for ATT&CK inference. The agents never
+receive labels; labels are used here only to select offline demonstration alert IDs.
 """
 from __future__ import annotations
 
@@ -99,21 +86,30 @@ def main(argv=None) -> int:
     shell = shell_alerts[-1]          # the second upload flow: the shell itself
     command = first(lambda a, lab: lab == "check_user_id", "web shell command")
 
-    reviewed = [
-        EvidenceObservation("active_scanning_verified", scan, f"raw_log:{net}/review-scan-sweep-from-attacker"),
-        EvidenceObservation("target_discovery", scan, f"raw_log:{net}/review-hosts-and-ports-discovered"),
-        EvidenceObservation("public_app_exploit_verified", exploit, f"raw_log:{net}/review-apache-upload-request"),
-        EvidenceObservation("exploitation_stage", exploit, f"raw_log:{net}/review-uploaded-php-file"),
-        EvidenceObservation("web_shell_verified", shell, f"raw_log:{net}/review-php-shell-in-uploads-folder"),
-        EvidenceObservation("web_shell_installation", shell, f"raw_log:{net}/review-shell-file-written"),
-        EvidenceObservation("interpreter_verified", command, f"raw_log:{net}/review-shell-command-log"),
-        EvidenceObservation("remote_tasking", command, f"raw_log:{net}/review-commands-from-attacker"),
+    synthetic_observations = [
+        EvidenceObservation("active_scanning_verified", scan, f"raw_log:{net}/review-scan-sweep-from-attacker",
+                            origin="synthetic_demo", verification_status="unverified", source_id="offline_demo"),
+        EvidenceObservation("target_discovery", scan, f"raw_log:{net}/review-hosts-and-ports-discovered",
+                            origin="synthetic_demo", verification_status="unverified", source_id="offline_demo"),
+        EvidenceObservation("public_app_exploit_verified", exploit, f"raw_log:{net}/review-apache-upload-request",
+                            origin="synthetic_demo", verification_status="unverified", source_id="offline_demo"),
+        EvidenceObservation("exploitation_stage", exploit, f"raw_log:{net}/review-uploaded-php-file",
+                            origin="synthetic_demo", verification_status="unverified", source_id="offline_demo"),
+        EvidenceObservation("web_shell_verified", shell, f"raw_log:{net}/review-php-shell-in-uploads-folder",
+                            origin="synthetic_demo", verification_status="unverified", source_id="offline_demo"),
+        EvidenceObservation("web_shell_installation", shell, f"raw_log:{net}/review-shell-file-written",
+                            origin="synthetic_demo", verification_status="unverified", source_id="offline_demo"),
+        EvidenceObservation("interpreter_verified", command, f"raw_log:{net}/review-shell-command-log",
+                            origin="synthetic_demo", verification_status="unverified", source_id="offline_demo"),
+        EvidenceObservation("remote_tasking", command, f"raw_log:{net}/review-commands-from-attacker",
+                            origin="synthetic_demo", verification_status="unverified", source_id="offline_demo"),
     ]
 
     # Only new messages are handled: everything already stored counts as processed.
     orchestrator = Orchestrator(memory, None, ResponseAgent(), ReportingAgent(target / "reports"))
     orchestrator.processed = {m["message_id"] for m in memory.read()}
-    investigation = InvestigationAgent(external_sources={net: [attacker]}, reviewed_observations=reviewed)
+    investigation = InvestigationAgent(external_sources={net: [attacker]},
+                                        reviewed_observations=synthetic_observations)
     investigation.investigate_network(net, memory)
     result = orchestrator.run_once()
 
@@ -131,7 +127,8 @@ def main(argv=None) -> int:
                 "reasons": assessment["severity_reasons"]}
 
     summary = {"incident_id": main_incident["incident_id"], "network": net, "source_run": str(source),
-               "reviewed_alerts": {"scan": scan, "exploit": exploit, "web_shell": shell, "command": command},
+               "synthetic_demo_alerts": {"scan": scan, "exploit": exploit,
+                                          "web_shell": shell, "command": command},
                "before": show(main_incident, before), "after": show(after_update, after),
                "orchestrator": {k: v for k, v in result.items() if k != "errors"},
                "errors": result["errors"],

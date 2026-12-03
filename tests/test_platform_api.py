@@ -140,6 +140,30 @@ def test_incident_subresources(api):
     assert [a["message_id"] for a in assessments["items"]] == ["assess-0001"]
 
 
+def test_version_history_shows_new_observations_and_assessment_progression(api):
+    service = api.app.state.service
+    source = next(u for u in service.memory.read("IncidentUpdate")
+                  if u["incident_id"] == "inc-0001" and u["version"] == 2)
+    revised = json.loads(json.dumps(source))
+    revised.update(message_id="incupd-0001-v3", version=3, created_at="2026-12-03T10:00:00Z")
+    revised["stage_hypotheses"][1]["evidence_refs"].append("raw_log:case/reviewed-exploit")
+    service.memory.write(revised)
+    service.memory.add_investigation_observations([{
+        "kind": "exploitation_stage", "alert_id": "alert-0004",
+        "evidence_ref": "raw_log:case/reviewed-exploit",
+    }])
+
+    history = api.get("/api/incidents/inc-0001/versions").json()["items"]
+    assert [(v["version"], v["severity"]) for v in history] == [(1, None), (2, "High"), (3, None)]
+    additions = history[2]["new_observations"]
+    assert additions == [{
+        "finding_type": "stage", "finding": "exploitation", "support": "strong",
+        "alert_ids": ["alert-0004"], "alert_binding_available": True, "alerts_referenced": 1,
+        "evidence_refs": ["raw_log:case/reviewed-exploit"],
+        "evidence_class": "analyst_observation",
+    }]
+
+
 def test_frameworks_are_hypotheses_with_evidence(api):
     fw = api.get("/api/incidents/inc-0001/frameworks").json()
     assert [s["stage"] for s in fw["kill_chain"]][0] == "reconnaissance" and len(fw["kill_chain"]) == 7
@@ -149,6 +173,34 @@ def test_frameworks_are_hypotheses_with_evidence(api):
     assert t1595["support"] == "strong" and t1595["possible_stages"] == ["reconnaissance"]
     assert all(e["status"] == "resolved" for e in t1595["evidence"])
     assert "not confirmed" in fw["note"]
+
+
+def test_behavioral_signal_api_preserves_anomaly_only_semantics(api):
+    service = api.app.state.service
+    incident = api.get("/api/incidents").json()["items"][0]
+    version = incident["versions_available"][-1]
+    service.anomaly_signals.append([{
+        "model_id": "model-sha256", "incident_id": incident["incident_id"],
+        "incident_version": version, "evidence_ref": "flow:flow-anomaly-1",
+        "source_id": "ait-netflow:fox", "event_id": "flow-anomaly-1",
+        "observed_at": "2022-01-15T10:00:00Z", "anomaly_score": 0.7,
+        "anomaly_percentile": 0.99, "threshold": 0.6,
+        "telemetry_origin": "raw_telemetry", "telemetry_verification": "unverified",
+        "artifact_sha256": "a" * 64, "correlation_method": "alert_or_flow_id",
+        "correlation_status": "matched", "matched_alert_id": "alert-0001",
+        "feature_deviations": [{"feature": "bytes", "value": 9000,
+                                 "training_median": 100, "robust_deviation": 2.1,
+                                 "direction": "above"}],
+    }])
+    response = api.get(f"/api/incidents/{incident['incident_id']}/signals",
+                       params={"version": version, "limit": 1})
+    assert response.status_code == 200
+    signal = response.json()["items"][0]
+    assert signal["signal_origin"] == "model_inference"
+    assert signal["support"] == "anomaly_only"
+    assert signal["inference_use"] == "no_attack_mapping"
+    assert signal["evidence_ref"] == "flow:flow-anomaly-1"
+    assert signal["telemetry_verification"] == "unverified"
 
 
 def test_benign_explanations_come_from_the_knowledge_base(api):

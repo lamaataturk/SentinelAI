@@ -1,0 +1,17 @@
+{
+  "experiment_id": "ait-robust-feature-baseline-v1",
+  "purpose": "offline comparison of a protocol-neutral numeric Isolation Forest and a robust median/MAD score",
+  "network_split": {
+    "train": ["russellmitchell", "shaw"],
+    "validation": ["santos"],
+    "test": ["fox", "harrison", "wardbeck", "wheeler", "wilson"]
+  },
+  "features": ["duration_s", "bytes", "packets", "bytes_per_packet", "win5_conn_count", "win5_distinct_dst_ports", "win5_distinct_dst_hosts", "win5_dns_count", "win5_dns_avg_bytes"],
+  "excluded_from_model": ["dst_port", "protocol", "flow_id", "network", "timestamps", "IPs", "labels", "host roles"],
+  "fit_policy": "training networks only; no labels are read for fitting or feature selection",
+  "threshold_policy": "Santos validation labels select a global score threshold by F1, precision, then higher threshold; labels are offline-only",
+  "test_policy": "test networks are loaded after fit and threshold are fixed; labels are used only for reported evaluation",
+  "isolation_forest": {"n_estimators": 100, "max_samples": 256, "contamination": "auto", "random_state": 42, "n_jobs": -1},
+  "robust_score": "maximum absolute median/MAD normalized residual across non-degenerate selected log1p features",
+  "runtime": false
+}

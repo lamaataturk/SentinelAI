@@ -1,5 +1,6 @@
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 
@@ -17,6 +18,27 @@ _SCHEMA = """
 
     CREATE INDEX IF NOT EXISTS idx_messages_type
         ON messages(message_type);
+"""
+
+
+# Reviewed-observation tables: created on the first observation write, never on open.
+OBSERVATION_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS investigation_observations (
+        kind TEXT NOT NULL,
+        alert_id TEXT NOT NULL,
+        evidence_ref TEXT NOT NULL,
+        PRIMARY KEY (kind, alert_id, evidence_ref)
+    );
+    CREATE TABLE IF NOT EXISTS evidence_observations (
+        kind TEXT NOT NULL,
+        alert_id TEXT NOT NULL,
+        evidence_ref TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        artifact_sha256 TEXT,
+        PRIMARY KEY (kind, alert_id, evidence_ref, origin, verification_status, source_id)
+    );
 """
 
 
@@ -157,3 +179,84 @@ class SharedMemory:
             key=lambda m: m["version"],
             default=None,
         )
+
+    def add_investigation_observations(self, observations):
+        """Append provenance-tagged observations without changing agent messages."""
+        rows = []
+        for observation in observations:
+            kind = observation.kind if hasattr(observation, "kind") else observation["kind"]
+            alert_id = observation.alert_id if hasattr(observation, "alert_id") else observation["alert_id"]
+            evidence_ref = (observation.evidence_ref if hasattr(observation, "evidence_ref")
+                            else observation["evidence_ref"])
+            origin = (observation.get("origin", "analyst_observation") if isinstance(observation, dict)
+                      else getattr(observation, "origin", "analyst_observation"))
+            verification = (observation.get("verification_status", "verified") if isinstance(observation, dict)
+                            else getattr(observation, "verification_status", "verified"))
+            source_id = (observation.get("source_id", "analyst") if isinstance(observation, dict)
+                         else getattr(observation, "source_id", "analyst"))
+            artifact_sha256 = (observation.get("artifact_sha256") if isinstance(observation, dict)
+                               else getattr(observation, "artifact_sha256", None))
+            if artifact_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", artifact_sha256):
+                raise ValueError("Observation artifact_sha256 must be a lowercase SHA-256 digest")
+            prefix, _, item = evidence_ref.partition(":")
+            ref_matches_origin = ((origin == "source_alert" and prefix == "alert") or
+                                  (origin != "source_alert" and prefix == "raw_log"))
+            if (not kind or not alert_id or not ref_matches_origin or not item.strip() or
+                    origin not in {"raw_telemetry", "source_alert", "analyst_observation", "synthetic_demo"} or
+                    verification not in {"verified", "unverified"} or not source_id):
+                raise ValueError("Observations need kind, alert, raw_log ref, valid provenance, and verification status")
+            if origin == "synthetic_demo" and verification == "verified":
+                raise ValueError("Synthetic demonstration observations cannot be verified")
+            rows.append((kind, alert_id, evidence_ref, origin, verification, source_id, artifact_sha256))
+        with closing(self._connect()) as conn, conn:
+            conn.executescript(OBSERVATION_SCHEMA)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(evidence_observations)")}
+            if "artifact_sha256" not in columns:
+                conn.execute("ALTER TABLE evidence_observations ADD COLUMN artifact_sha256 TEXT")
+            for row in rows:
+                identity = row[:6]
+                existing = conn.execute(
+                    "SELECT artifact_sha256 FROM evidence_observations "
+                    "WHERE kind=? AND alert_id=? AND evidence_ref=? AND origin=? "
+                    "AND verification_status=? AND source_id=?", identity).fetchone()
+                if existing:
+                    if existing[0] != row[6]:
+                        raise ValueError("Conflicting artifact digest for an existing investigation observation")
+                    continue
+                conn.execute(
+                    "INSERT INTO evidence_observations "
+                    "(kind, alert_id, evidence_ref, origin, verification_status, source_id, artifact_sha256) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)", row)
+
+    def investigation_observations(self, alert_ids=None):
+        """Read append-only reviewed observations, optionally scoped to alert IDs.
+
+        Reads only the tables that exist and never creates any, so reading a run database
+        leaves it unchanged."""
+        observations = []
+        conn = connect_readonly(self.db_path)
+        if conn is None:
+            return []
+        with closing(conn):
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "evidence_observations" in tables:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(evidence_observations)")}
+                digest = "artifact_sha256" if "artifact_sha256" in columns else "NULL"
+                observations = [{"kind": kind, "alert_id": alert_id, "evidence_ref": evidence_ref,
+                                 "origin": origin, "verification_status": verification, "source_id": source_id,
+                                 "artifact_sha256": artifact_sha256}
+                                for kind, alert_id, evidence_ref, origin, verification, source_id, artifact_sha256
+                                in conn.execute("SELECT kind, alert_id, evidence_ref, origin, verification_status, "
+                                                f"source_id, {digest} FROM evidence_observations ORDER BY rowid")]
+            if "investigation_observations" in tables:
+                # Old observations lack provenance. Keep them visible as unverified history,
+                # never as analyst evidence eligible for mapper reasoning.
+                observations.extend({"kind": kind, "alert_id": alert_id, "evidence_ref": evidence_ref,
+                                     "origin": "unverified_legacy", "verification_status": "unverified",
+                                     "source_id": "legacy"}
+                                    for kind, alert_id, evidence_ref in conn.execute(
+                                        "SELECT kind, alert_id, evidence_ref FROM investigation_observations ORDER BY rowid"))
+        if alert_ids is not None:
+            wanted = set(alert_ids)
+            observations = [item for item in observations if item["alert_id"] in wanted]
+        return observations

@@ -1,0 +1,23 @@
+{
+  "experiment_id": "investigation-host-window-iforest-v1",
+  "task": "unsupervised_host_behaviour_triage",
+  "hypothesis": "Flow-level anomaly detection learns attacks as normal because 28% of training flows are attacks; attacks come from few hosts, so 15-minute source-host windows are far less contaminated (5.5% / 8%) and sustained behaviour becomes visible.",
+  "unit": "one source host's flows in one 15-minute window (network, src_ip, window)",
+  "window": "15min",
+  "network_split": {
+    "train": ["russellmitchell", "shaw"],
+    "validation": ["santos"],
+    "test": ["fox", "harrison", "wardbeck", "wheeler", "wilson"]
+  },
+  "profile_features": ["flows", "distinct_dst_hosts", "distinct_dst_ports", "top_dst_share", "dns_share",
+                       "dns_mean_bytes", "mean_bytes", "std_log_bytes", "mean_packets", "mean_duration_s",
+                       "udp_share", "single_packet_share", "interarrival_cv"],
+  "excluded_from_model": ["src_ip (grouping key only)", "dst_ip", "flow_id", "network", "timestamps", "label", "label_raw"],
+  "preprocess": {"transform": "log1p", "scaler": "RobustScaler", "fit_on": "train_networks_only"},
+  "model": {"n_estimators": 100, "max_samples": 256, "contamination": "auto", "random_state": 42, "n_jobs": -1},
+  "window_label_for_evaluation": "1 if the window contains at least one attack flow (offline only)",
+  "threshold_selection": {"network": "santos", "objective": "maximum_f1_then_precision_then_higher_threshold",
+                          "candidates": "500 score quantiles from 0.50 through 0.9995"},
+  "changed_from_flow_experiment": "unit of analysis only (flow -> host window); model family, preprocessing, split and threshold policy unchanged",
+  "runtime_policy": "behavioural findings only; no ATT&CK, stage, severity or response decisions"
+}

@@ -36,7 +36,7 @@ from sentinelai.contracts.messages import SCHEMA_VERSION, validate_message
 
 from .correlation import CorrelationConfig, investigate
 from .incident_updates import incident_updates
-from .knowledge import DETECTION_SIGNATURE_PREFIX
+from .knowledge import DETECTION_SIGNATURE_PREFIX, EvidenceObservation
 
 FLOW_DETECTORS = {"rf", "rules", "hybrid"}
 _CONTENT_EXCLUDED = {"message_id", "created_at", "version"}
@@ -144,12 +144,20 @@ class InvestigationAgent:
         if not alerts:
             return []
         by_id = {m["message_id"]: m for m in alerts}
+        memory.add_investigation_observations(
+            observation for observation in self._reviewed if observation.alert_id in by_id
+        )
+        stored_observations = [
+            EvidenceObservation(**observation)
+            for observation in memory.investigation_observations()
+            if observation["alert_id"] in by_id
+        ]
         table = alerts_frame(alerts)
         a, g, links, inc = investigate(table, self.cfg)
         drafts = incident_updates(a, g, links, inc, network,
                                   external_sources=self._external_for(network),
                                   alert_messages=by_id,
-                                  reviewed_observations=[o for o in self._reviewed if o.alert_id in by_id],
+                                  reviewed_observations=stored_observations,
                                   dns_rule_match=self.dns_rule_match)
 
         latest = {}
