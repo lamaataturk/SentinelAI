@@ -6,17 +6,6 @@ import streamlit as st
 from sentinelai.dashboard import theme
 from sentinelai.dashboard.views.common import fetch, incident_picker, system
 
-LEGEND = (
-    "<div class='sx-card' style='height:auto'>"
-    "<b>How to read this page</b>"
-    "<div class='sx-kv' style='margin-top:.5rem'>"
-    "<dt>Observation</dt><dd>What a detector recorded: an alert, flow, rule hit or log line (evidence chips).</dd>"
-    "<dt>Hypothesis</dt><dd>What the Investigation Agent infers from those observations: a <i>possible</i> "
-    "ATT&amp;CK technique or Kill Chain stage, with strong or weak support.</dd>"
-    "<dt>Confirmed</dt><dd>Nothing on this page is confirmed. Only an analyst can confirm a finding after "
-    "reviewing the evidence.</dd></div></div>"
-)
-
 
 def _attack_link(url) -> str:
     """Link to the technique's ATT&CK page. Only https addresses are shown."""
@@ -59,7 +48,8 @@ def render() -> None:
         return
     incident_id = incident_picker(incidents)
     fw = fetch(f"/api/incidents/{incident_id}/frameworks")
-    theme.html_block(LEGEND)
+    st.caption("Nothing on this page is confirmed. Only an analyst can confirm a finding after "
+               "reviewing the evidence.")
 
     theme.section(f"Cyber Kill Chain · {incident_id} v{fw['version']}")
     theme.html_block(_kill_chain(fw["kill_chain"]))

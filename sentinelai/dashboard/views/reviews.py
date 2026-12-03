@@ -104,8 +104,6 @@ def render() -> None:
                              + theme.esc(" · ".join(a["severity_reasons"])) + "</div>"
                              + "<div style='margin-top:.35rem'>"
                              + "".join(theme.chip(r) for r in a["evidence_refs"]) + "</div>")
-            st.caption(f"Stored review_status in the Assessment message: '{a['stored_review_status']}' "
-                       "(agent messages are never changed; current decisions come from the review log).")
 
         for rec in a["recommendations"]:
             _recommendation(a, rec, analyst)

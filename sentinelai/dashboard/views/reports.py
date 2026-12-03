@@ -56,8 +56,6 @@ def _generate(sys_info: dict, reports: list[dict]) -> None:
                                    f"{a['severity']}" + (" · report exists" if a["message_id"] in reported else "")
                   for a in current}
         pick = st.selectbox("Assessment", list(labels), format_func=labels.get, key="rep-gen-pick")
-        st.caption("Reuses the stored ReportRequest for this assessment if there is one; otherwise records a new "
-                   "ReportRequest from the analyst. The Reporting Agent refuses if evidence validation fails.")
         if st.button("Generate report", type="primary"):
             try:
                 _, report = client().post("/api/reports", {"assessment_id": pick})

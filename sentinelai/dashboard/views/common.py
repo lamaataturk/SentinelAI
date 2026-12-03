@@ -17,7 +17,7 @@ def fetch(path: str, **params):
         return client().get(path, **params)
     except ApiError as exc:
         if exc.status is None:
-            theme.banner(f"Backend not reachable. {exc.detail} Start it with: python -m sentinelai.platform.api",
+            theme.banner(f"Backend not reachable. {exc.detail}",
                          "error")
         elif exc.status == 404:
             theme.banner(f"Not found: {exc.detail}", "error")

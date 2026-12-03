@@ -94,7 +94,7 @@ def render() -> None:
 
     if stats["total_alerts"] == 0 and stats["total_incidents"] == 0:
         st.write("")
-        theme.empty("Shared memory is empty. For the demo run: python scripts/init_demo.py")
+        theme.empty("Shared memory is empty.")
         return
 
     left, right = st.columns([1, 1])
