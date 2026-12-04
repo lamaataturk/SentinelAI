@@ -1,4 +1,4 @@
-# Project status and tracker reconciliation (updated 2 Dec 2026)
+# Project status and tracker reconciliation (updated 4 Dec 2026)
 
 This page is the authoritative status record. The team spreadsheet should be updated from it. A task is marked Done only with evidence in the repository; team decisions are listed separately and are not marked done.
 
@@ -29,9 +29,23 @@ This page is the authoritative status record. The team spreadsheet should be upd
 | Slides | **Done** | `docs/presentation_updates.md` applied to `SentinelAI_Final_Presentation.pptx` (slides 4, 11, 13, 14, 17, 18, 19 and speaker notes). |
 | Omar / Lama review material | **Done** | Decisions 2 and 4 verified against O-1/O-3/O-4/O-7 and L-4/L-5 with tests and the final run (`docs/frameworks/o3-mapper.md`, `docs/specs/5_reporting_agent_and_platform.md`). |
 
+## Research Phases 2-4 (3-4 Dec 2026)
+| Task | Status | Evidence |
+|---|---|---|
+| Behavioural baselines and findings (Phase 2) | **Done** | `sentinelai/investigation/behavior.py`, `findings.py`; 815 findings on the test networks; `docs/evaluation/investigation_quality_evaluation.md` |
+| Evidence links, investigation workflow, four-agent real-data check (Phase 3) | **Done** | `evidence_links.py`, `workflow.py`, `scripts/verify_four_agent_integration.py`: 20/20 checks on five test networks and santos; `docs/evaluation/phase3_evaluation.md` |
+| Local telemetry/anomaly work merged with Phase 2/3 | **Done (local branch, not pushed)** | `reem/phase4-integration`, merge `e613f42`; `docs/evaluation/phase4_decisions.md` §0 |
+| Findings roll-up per host and behaviour | **Done** | `/api/findings/rollup`, findings page "Grouped" view, `tests/test_findings_rollup.py` |
+| Sliding vs tumbling windows | **Decided: keep tumbling** | `scripts/research_sliding_windows.py`; `phase4_decisions.md` §2 |
+| `R-DNS-LARGE-QUERY` scope audit | **Measured; change proposed, not deployed** | `scripts/audit_dns_large_query.py`; `phase4_decisions.md` §3 (Malak to decide) |
+| Benign-only LOF explanation | **Done** | `scripts/research_lof_benign_only.py`; `phase4_decisions.md` §4 |
+| Project narrative, architecture, demo guide | **Done** | `docs/project_narrative.md`, `docs/architecture.md`, `docs/demo_guide.md` |
+
 ## Owner sign-off (only the owners can give it)
 * Omar: T1048 rule (decision 2). Sign-off: ____
 * Lama: report format (decision 4). Sign-off: ____
+* Malak: restrict `R-DNS-LARGE-QUERY` to DNS flows (`phase4_decisions.md` §3). Decision: ____
+* Team: whether to commit and push the Phase 4 branch (`phase4_decisions.md` §8). Decision: ____
 
 ## Known limitations
 * Harrison's DNS exfiltration (average 397 bytes) is below the size rule, so 23,104 of its attack alerts are filtered as routine; a lower threshold is not supported by the non-test networks.
@@ -42,6 +56,8 @@ This page is the authoritative status record. The team spreadsheet should be upd
 * About 99.5% of the model's false positives are AIT "benign DNS" flows that look like other legs of the DNS exfiltration (interpretation; metrics use the labels unchanged).
 * One validation network; repeated seeds and the leave-one-network-out check show that model selection is unstable.
 * AIT is a simulated network; results do not claim real-world accuracy.
+* `R-DNS-LARGE-QUERY` scores the host's recent DNS, so it also fires on the host's HTTP/HTTPS flows (104,591 HTTPS firings on test); encrypted DNS is not visible.
+* Behavioural findings add little detection: 10 of 815 test findings hold an unalerted attack flow; the LOF's DNS ranking relies on the same attack being in training.
 
 ## Reproduce
 See README, "Shared project commands": download the AIT archives to `data/raw/ait/downloads/`, then `build_features.py`, `run_malak_pipeline.py`, `evaluate_detection.py`, `lono_model_selection.py`, `run_live_pipeline.py` per network, and `pytest`.

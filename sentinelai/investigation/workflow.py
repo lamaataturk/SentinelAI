@@ -35,6 +35,7 @@ import pandas as pd
 from .evidence_links import LinkConfig, link_alerts_to_findings
 
 WORKFLOW_VERSION = "investigation-workflow-2.0"
+LEVEL_RANK = {"weak": 0, "moderate": 1, "strong": 2}
 LINK_MARGIN_S = 3600      # a finding within one hour of the incident's span is "related in time"
 PREVIEW = 20
 TIMELINE_MAX_EVENTS = 200  # above this, alerts are grouped into 15-minute buckets
@@ -301,17 +302,23 @@ def investigate_incident(incident: dict, alerts: list[dict], findings: list[dict
                              "supporting_example": ls[0]["supporting"], "conflicting_example": next(
                                  (l["conflicting"] for l in ls if l["conflicting"]), [])})
 
+    # strongest alert-finding link per finding. Weak links (victim-side / distant same-host) agree with
+    # the labels far less often than strong ones, so they are named as weak wherever they are used.
+    best_level = {fid: max((l["level"] for l in ls), key=LEVEL_RANK.get) for fid, ls in links_of.items()}
     model_obs, deviations, unexplained = [], [], []
     for f in candidates:
+        level = best_level.get(f["finding_id"])
         where = ("an incident host" if f in same else "a host that contacted an incident host" if f in peers
+                 else f"a host linked to the incident's alerts by {level} link(s) only" if level == "weak"
                  else "a host linked to the incident's alerts")
+        weak_note = " A weak link is a lead to check, not evidence that the finding is related."             if f not in same and f not in peers and level == "weak" else ""
         model_obs.append(_stmt(
             "model_observation",
             f"Behavioural finding {f['finding_id']} on {where} ({f['source_host']}), "
             f"{f['time_window']['start']} to {f['time_window']['end']}, {f['supporting_flows']} flows, "
-            f"category '{f['category']}': {f['category_reason']}.",
+            f"category '{f['category']}': {f['category_reason']}.{weak_note}",
             f["evidence_refs"], finding_id=f["finding_id"], category=f["category"], confidence=f["confidence"],
-            linked_alerts=links_by_finding.get(f["finding_id"], 0)))
+            linked_alerts=links_by_finding.get(f["finding_id"], 0), strongest_link=level))
         for d in f["behavior"]["deviations"]:
             deviations.append(_stmt("statistical_deviation",
                                     f"{f['source_host']}: {d['feature']} {d['direction']} (robust z {d['robust_z']}).",
@@ -327,7 +334,8 @@ def investigate_incident(incident: dict, alerts: list[dict], findings: list[dict
     if len(hosts_with_findings) > 1:
         correlation.append(_stmt("model_observation",
                                  f"{len(hosts_with_findings)} hosts show behavioural findings within one hour of the incident: "
-                                 + ", ".join(hosts_with_findings[:10]) + ". Co-occurrence in time does not show that one caused another."))
+                                 + ", ".join(hosts_with_findings[:10]) + ". Co-occurrence in time does not show that one caused another.",
+                                 [f"finding:{f['finding_id']}" for f in candidates]))
     if links_by_finding:
         correlation.append(_stmt("model_observation", f"{sum(links_by_finding.values())} alert-finding links "
                                  f"({dict(Counter(l['relation'] for l in linked['links']))}); "
@@ -398,8 +406,12 @@ def investigate_incident(incident: dict, alerts: list[dict], findings: list[dict
     unc = [notes] if isinstance(notes, str) else [str(u) for u in notes]     # a string in stored IncidentUpdates
     for f in candidates:
         unc += [f"{f['finding_id']}: {u}" for u in f["uncertainty"] if not u.startswith("NetFlow only")]
+    # Behavioural support needs a finding on an incident host or a link stronger than "weak"; weak links
+    # alone are reported as such and never count as support.
+    non_weak_links = any(lvl != "weak" for lvl in best_level.values())
     support = ("none" if not same and not links_by_finding else
-               "sustained" if any(f["time_window"]["sustained"] for f in same) else "single-window")
+               "sustained" if any(f["time_window"]["sustained"] for f in same) else
+               "single-window" if same or non_weak_links else "weak links only")
     # NetFlow-only evidence never supports "low" uncertainty. "medium" needs two independent sources that
     # agree on the same flows (RF and a rule on one flow = hybrid alerts, or the label-free baseline
     # flagging alerted flows) and no missing alerts; one detector alone leaves it "high".

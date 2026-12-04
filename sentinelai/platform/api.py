@@ -233,6 +233,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return service.list_findings(network=network, category=category, host=host, limit=limit, offset=offset,
                                      sort=sort, sustained=sustained, incident=incident_id)
 
+    @app.get("/api/findings/rollup", tags=["findings"])
+    def findings_rollup(network: str | None = Query(None, max_length=100),
+                        category: Literal[FINDING_CATEGORIES] | None = None,
+                        host: str | None = Query(None, max_length=100),
+                        limit: int | None = Query(None, ge=1, le=5000), offset: int = Query(0, ge=0)):
+        return service.rollup_findings(network=network, category=category, host=host, limit=limit, offset=offset)
+
     @app.get("/api/findings/{finding_id}", tags=["findings"])
     def finding(finding_id: str = Path(pattern=FINDING_ID), max_refs: int | None = Query(None, ge=1, le=50000),
                 refs_offset: int = Query(0, ge=0)):

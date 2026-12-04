@@ -497,7 +497,7 @@ KIND_LABELS = {
     "observed_fact": ("Observed fact", "#E2E8F0"),
     "verified_detection": ("Verified detection evidence", "#22D3EE"),
     "model_observation": ("Model observation (not an alert)", "#A78BFA"),
-    "statistical_deviation": ("Statistical deviation", "#A78BFA"),
+    "statistical_deviation": ("Statistical deviation", "#F472B6"),
     "hypothesis": ("Hypothesis to check", "#EAB308"),
     "analyst_conclusion": ("Analyst conclusion", "#22C55E"),
 }
@@ -573,7 +573,7 @@ def _investigation(incident_id: str, version: int) -> None:
         theme.html_block("• " + theme.esc(m))
     conf = inv["confidence"]
     theme.section("Confidence and uncertainty")
-    theme.kv([("Incident confidence", str(conf["incident_confidence"])),
+    theme.kv([("Link confidence (how firmly the alerts are linked, not whether it is an attack)", str(conf["incident_confidence"])),
               ("Behavioural support", conf["behavioral_support"]),
               ("Uncertainty", "; ".join(conf["uncertainty"]) or "none recorded")])
     if inv["related_finding_ids"]:
@@ -616,7 +616,7 @@ def render() -> None:
             f"<span class='sx-muted'>version {inc['version']} · {theme.esc(inc['status'])} · "
             f"network {theme.esc(inc['network'])}</span><br>"
             + theme.severity_badge(current["severity"] if current else None)
-            + theme.badge(f"Confidence: {inc['confidence']}", "#94A3B8")
+            + theme.badge(f"Link confidence: {inc['confidence']}", "#94A3B8")
             + theme.badge(f"Evidence: {_evidence_strength(inc)}", _support_color(
                 max((f["support"] for f in inc["candidate_techniques"] + inc["stage_hypotheses"]),
                     key=lambda s: SUPPORT_RANK.get(s, 0), default=None)))

@@ -14,6 +14,7 @@ as the agents wrote them.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter
@@ -646,6 +647,52 @@ class PlatformService:
                 "total": len(items), "offset": offset,
                 "by_category": dict(Counter(f["category"] for f in items)),
                 "findings": [self._finding_view(f, PREVIEW) for f in page]}
+
+    @staticmethod
+    def _rollup_key(f: dict) -> tuple:
+        """Findings belong together only when the same host shows the same behaviour: same network,
+        source host, category and primary deviation (feature and direction)."""
+        devs = (f.get("behavior") or {}).get("deviations") or []
+        primary = f"{devs[0]['feature']} {devs[0]['direction']}" if devs else "no deviation recorded"
+        return f.get("network"), f["source_host"], f["category"], primary
+
+    def rollup_findings(self, *, network=None, category=None, host=None, limit=None, offset=0) -> dict:
+        """Per-host roll-up of findings. A view only: the findings themselves are not changed or merged,
+        every finding ID stays listed under its group, and each stays reachable through /api/findings."""
+        items = [f for f in self.findings
+                 if (network is None or f.get("network") == network)
+                 and (category is None or f.get("category") == category)
+                 and (host is None or f.get("source_host") == host)]
+        groups: dict[tuple, dict] = {}
+        for f in sorted(items, key=lambda f: (f["time_window"]["start"], f["finding_id"])):
+            key = self._rollup_key(f)
+            g = groups.setdefault(key, {"network": key[0], "source_host": key[1], "category": key[2],
+                                        "primary_deviation": key[3], "occurrences": 0, "finding_ids": [],
+                                        "first_start": f["time_window"]["start"], "last_end": f["time_window"]["end"],
+                                        "services": Counter(), "supporting_flows": 0, "alerted_flows": 0,
+                                        "sustained_occurrences": 0, "incident_refs": set(), "peak_score": None})
+            g["occurrences"] += 1
+            g["finding_ids"].append(f["finding_id"])
+            g["last_end"] = max(g["last_end"], f["time_window"]["end"])
+            g["services"].update(f.get("services") or {})
+            g["supporting_flows"] += f.get("supporting_flows", 0)
+            g["alerted_flows"] += (f.get("detection_overlap") or {}).get("alerted_flows", 0)
+            g["sustained_occurrences"] += bool(f["time_window"].get("sustained"))
+            g["incident_refs"].update(f.get("incident_refs") or [])
+            peak = (f.get("anomaly_score") or {}).get("peak")
+            if peak is not None:
+                g["peak_score"] = peak if g["peak_score"] is None else max(g["peak_score"], peak)
+        rows = sorted(groups.values(), key=lambda g: (-g["occurrences"], g["first_start"]))
+        for g in rows:
+            g["group_id"] = "fgroup-" + hashlib.sha256("|".join(map(str, (g["network"], g["source_host"], g["category"],
+                                                                        g["primary_deviation"]))).encode()).hexdigest()[:16]
+            g["services"] = dict(g["services"].most_common())
+            g["incident_refs"] = sorted(g["incident_refs"])
+        page = rows[offset: None if limit is None else offset + limit]
+        return {"available": self.findings_available, "error": self._findings_state[1],
+                "notice": "A roll-up groups findings of the same host, category and primary deviation. Each finding is "
+                          "kept and listed by ID; open it through /api/findings/{finding_id}.",
+                "groups_total": len(rows), "findings_total": len(items), "offset": offset, "groups": page}
 
     def get_finding(self, finding_id: str, *, max_refs: int | None = None, refs_offset: int = 0) -> dict:
         """One finding. By default every reference; max_refs / refs_offset page the flow and alert refs
