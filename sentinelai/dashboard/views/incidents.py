@@ -136,6 +136,21 @@ def _story(inc: dict, timeline: dict) -> None:
             st.session_state[f"ev-alert-{inc['incident_id']}"] = pick
             st.session_state["inc-step"] = "Alerts & evidence"
             st.rerun()
+        with st.expander("Complete chronological alert timeline"):
+            page_size = 100
+            pages = max(1, -(-timeline["events_total"] // page_size))
+            page = st.number_input("Timeline page", min_value=1, max_value=pages, value=1, step=1,
+                                   key=f"timeline-page-{inc['incident_id']}-v{inc['version']}")
+            data = fetch(f"/api/incidents/{inc['incident_id']}/alerts", version=inc["version"],
+                         limit=page_size, offset=(page - 1) * page_size, sort="time")
+            st.caption(f"Chronological events {(page - 1) * page_size + 1:,}–"
+                       f"{min(page * page_size, data['total']):,} of {data['total']:,}. "
+                       "Use the page control to inspect every stored alert in time order.")
+            st.dataframe(pd.DataFrame([{
+                "Time (UTC)": e["first_seen"], "Alert": e["message_id"], "Type": e["kind"],
+                "Detector": METHOD_NAMES.get(e["detector"], e["detector"]), "Source": e["src_ip"] or e["host_ip"],
+                "Destination": e["dst_ip"], "RF score": e["rf_score"], "Rules": ", ".join(e["rule_hits"]),
+            } for e in data["items"]]), hide_index=True, height=360)
     elif timeline["events"]:
         theme.section("Chronological timeline")
         items = []
@@ -155,6 +170,128 @@ def _story(inc: dict, timeline: dict) -> None:
         theme.html_block(f'<div class="sx-tl">{"".join(items)}</div>')
     else:
         theme.empty("None of this incident's alerts are stored.")
+
+
+def _version_progression(versions: dict) -> None:
+    items = versions["items"]
+    if len(items) < 2:
+        return
+    theme.section("Evidence and assessment progression")
+    st.caption("Support and finding types are preserved per version. Raw-log references are citations; "
+               "the underlying log artifacts are not stored or validated by this platform.")
+    if any(observation["evidence_class"] in {"synthetic_demo", "unverified_untracked", "unverified_legacy"}
+           for item in items for observation in item["new_observations"]):
+        theme.banner("One or more version changes cite synthetic or unverified historical observations. "
+                     "The stored assessment is preserved as recorded, but those references are not verified "
+                     "as genuine telemetry and are excluded from current inference.", "warn")
+    labels = [f"v{x['version']} {x['severity'] or 'unassessed'}" for x in items]
+    theme.html_block(" <span class='sx-muted'>→</span> ".join(
+        theme.badge(theme.esc(label), _support_color("strong") if label.endswith("Medium") else "#94A3B8")
+        for label in labels))
+    for item in items[1:]:
+        with st.expander(f"v{item['version']} changes · {item['severity'] or 'unassessed'} · "
+                         f"{len(item['new_observations'])} new observation group(s)"):
+            if not item["new_observations"]:
+                st.caption("No new raw-log observations were cited by this version.")
+            for observation in item["new_observations"]:
+                st.markdown(f"**{observation['finding_type'].title()}: {observation['finding']}** "
+                            f"· {observation['support']} support")
+                st.caption("Provenance: " + observation["evidence_class"].replace("_", " "))
+                binding = ("Linked alert(s): " + ", ".join(observation["alert_ids"])
+                           if observation["alert_binding_available"] else
+                           f"Finding cites {observation['alerts_referenced']:,} alert(s); the saved version "
+                           "does not bind this log reference to one alert.")
+                st.caption(binding + " · Cited raw-log reference(s): "
+                           + ", ".join(observation["evidence_refs"]))
+
+
+def _correlated_evidence(incident_id: str, version: int) -> None:
+    first = fetch(f"/api/incidents/{incident_id}/evidence", version=version, limit=1)
+    total, page_size = first["total"], 100
+    page_count = max(1, -(-total // page_size))
+    page = st.number_input("Telemetry page", min_value=1, max_value=page_count, value=1, step=1,
+                           key=f"telemetry-page-{incident_id}-v{version}")
+    offset = (page - 1) * page_size
+    data = fetch(f"/api/incidents/{incident_id}/evidence", version=version,
+                 limit=page_size, offset=offset)
+    theme.section(f"Correlated telemetry ({data['total']:,})")
+    st.caption("Correlated records are preserved as context. This phase has no registered source-to-ATT&CK "
+               "mapping for external telemetry, so they do not create technique or stage hypotheses.")
+    if not data["items"]:
+        theme.empty("No external telemetry records are linked to this incident version.")
+        return
+    st.caption(f"Correlated events {offset + 1:,}–{min(offset + len(data['items']), total):,} of {total:,}. "
+               "Use the page control to inspect every record in event-time order.")
+    st.dataframe(pd.DataFrame([{
+        "Observed (UTC)": item["event"]["observed_at"],
+        "Source": item["event"]["source_type"],
+        "Event": item["event"]["event_type"],
+        "Provenance": item["event"]["provenance"]["origin"],
+        "Verification": item["event"]["provenance"]["verification_status"],
+        "Support / inference": item["support"],
+        "Evidence ref": (f"flow:{item['event']['identifiers'].get('flow_id')}"
+                         if item["event"]["identifiers"].get("flow_id") else
+                         f"raw_log:{item['event']['provenance']['source_id']}/{item['event']['event_id']}"),
+        "Correlation": item["match_method"] + " · " + item["match_status"],
+        "ATT&CK use": "context only",
+    } for item in data["items"]]), hide_index=True, height=min(440, 38 + 35 * len(data["items"])))
+
+
+def _behavioral_findings(incident_id: str, version: int) -> None:
+    data = fetch(f"/api/incidents/{incident_id}/findings", version=version, limit=200)
+    if not data["total"]:
+        return
+    theme.section(f"Behavioural findings ({data['total']:,} from {data['signals']:,} signals)")
+    st.caption(f"{data['sustained']} buckets contain 5+ signals, {data['isolated']} contain one, "
+               f"{data['persistent_across_windows']} recur across adjacent windows; "
+               f"{data['direct_alert_overlap']} directly match an alert and {data['no_direct_alert_match']} "
+               "have no direct alert match. All flow references remain available in the signal list. " + data["note"])
+    st.dataframe(pd.DataFrame([{
+        "Finding": f["finding_id"], "Pattern (within bucket)": f["pattern"],
+        "Adjacent windows": f["adjacent_windows"], "Source host": f["src_ip"], "Service": f["service"],
+        "Destination ports": ", ".join(map(str, f["destination_ports"])),
+        "Protocols": ", ".join(f["protocols"]), "Window (UTC)": f["window_start"],
+        "Flows": f["signals"], "Destinations": len(f["destinations"]),
+        "Detection relationship": f["classification"], "Alert refs": ", ".join(f["alert_refs"]),
+        "Highest score": f["max_score"], "Main deviation": f["dominant_deviation"],
+        "Provenance": ", ".join(f["telemetry_origins"]) + " / " + ", ".join(f["verification_statuses"]),
+        "Evidence (first refs)": ", ".join(f["evidence_refs"][:3])
+                                 + (f" … +{f['evidence_refs_total'] - 3:,}" if f["evidence_refs_total"] > 3 else ""),
+    } for f in data["findings"]]), hide_index=True, height=min(420, 38 + 35 * len(data["findings"])))
+
+
+def _behavioral_signals(incident_id: str, version: int) -> None:
+    _behavioral_findings(incident_id, version)
+    first = fetch(f"/api/incidents/{incident_id}/signals", version=version, limit=1)
+    total, page_size = first["total"], 100
+    page_count = max(1, -(-total // page_size))
+    page = st.number_input("Signal page", min_value=1, max_value=page_count, value=1, step=1,
+                           key=f"signal-page-{incident_id}-v{version}")
+    offset = (page - 1) * page_size
+    data = fetch(f"/api/incidents/{incident_id}/signals", version=version,
+                 limit=page_size, offset=offset)
+    theme.section(f"Behavioral anomaly signals ({data['total']:,})")
+    theme.banner("An anomaly score marks deviation from the training-network behavior. It is not a probability, "
+                 "attack confirmation, ATT&CK mapping, or severity input. Review the cited flow and its source "
+                 "provenance before drawing conclusions.", "info")
+    if not data["items"]:
+        theme.empty("No model anomaly signals are stored for this incident version. Run the opt-in investigation scorer after telemetry ingestion.")
+        return
+    st.caption(f"Signals {offset + 1:,}–{min(offset + len(data['items']), total):,} of {total:,}.")
+    st.dataframe(pd.DataFrame([{
+        "Observed (UTC)": item["observed_at"],
+        "Flow evidence": item["evidence_ref"],
+        "Anomaly score": item["anomaly_score"],
+        "Validation percentile": item["anomaly_percentile"],
+        "Cutoff": item["threshold"],
+        "Signal support": item["support"],
+        "Telemetry provenance": item["telemetry_origin"] + " · " + item["telemetry_verification"],
+        "Correlation": item["correlation_method"] + " · " + item["correlation_status"],
+        "Largest training-relative feature deviations": "; ".join(
+            f"{f['feature']} {f['direction']} (robust deviation {f['robust_deviation']:.2f})"
+            for f in item["feature_deviations"]),
+    } for item in data["items"]]), hide_index=True,
+       height=min(600, 38 + 45 * len(data["items"])))
 
 
 # ------------------------------------------------------------------ relationships
@@ -360,7 +497,7 @@ KIND_LABELS = {
     "observed_fact": ("Observed fact", "#E2E8F0"),
     "verified_detection": ("Verified detection evidence", "#22D3EE"),
     "model_observation": ("Model observation (not an alert)", "#A78BFA"),
-    "statistical_deviation": ("Statistical deviation", "#A78BFA"),
+    "statistical_deviation": ("Statistical deviation", "#F472B6"),
     "hypothesis": ("Hypothesis to check", "#EAB308"),
     "analyst_conclusion": ("Analyst conclusion", "#22C55E"),
 }
@@ -436,7 +573,7 @@ def _investigation(incident_id: str, version: int) -> None:
         theme.html_block("• " + theme.esc(m))
     conf = inv["confidence"]
     theme.section("Confidence and uncertainty")
-    theme.kv([("Incident confidence", str(conf["incident_confidence"])),
+    theme.kv([("Link confidence (how firmly the alerts are linked, not whether it is an attack)", str(conf["incident_confidence"])),
               ("Behavioural support", conf["behavioral_support"]),
               ("Uncertainty", "; ".join(conf["uncertainty"]) or "none recorded")])
     if inv["related_finding_ids"]:
@@ -464,6 +601,7 @@ def render() -> None:
         version = st.selectbox("Version", list(reversed(versions)), key=f"ver-{incident_id}",
                                format_func=lambda v: f"v{v} (latest)" if v == versions[-1] else f"v{v}")
     inc = fetch(f"/api/incidents/{incident_id}", version=version, compact="true")
+    version_history = fetch(f"/api/incidents/{incident_id}/versions")
     current = inc["current_assessment"]
     timeline = fetch(f"/api/incidents/{incident_id}/timeline", version=version, max_events=MAX_EVENTS)
     graph = fetch(f"/api/incidents/{incident_id}/graph", version=version)
@@ -478,7 +616,7 @@ def render() -> None:
             f"<span class='sx-muted'>version {inc['version']} · {theme.esc(inc['status'])} · "
             f"network {theme.esc(inc['network'])}</span><br>"
             + theme.severity_badge(current["severity"] if current else None)
-            + theme.badge(f"Confidence: {inc['confidence']}", "#94A3B8")
+            + theme.badge(f"Link confidence: {inc['confidence']}", "#94A3B8")
             + theme.badge(f"Evidence: {_evidence_strength(inc)}", _support_color(
                 max((f["support"] for f in inc["candidate_techniques"] + inc["stage_hypotheses"]),
                     key=lambda s: SUPPORT_RANK.get(s, 0), default=None)))
@@ -487,7 +625,10 @@ def render() -> None:
         st.write("")
         _five_questions(inc, current, timeline, graph)
 
-    tabs = ["Story", "Relationships", "Reasoning", "Alerts & evidence", "Investigation", "Assessment"]
+    _version_progression(version_history)
+
+    tabs = ["Story", "Relationships", "Reasoning", "Investigation", "Correlated telemetry", "Behavioral signals",
+            "Alerts & evidence", "Assessment"]
     step = st.radio("View", tabs, horizontal=True, key="inc-step", label_visibility="collapsed")
     if step == "Story":
         _story(inc, timeline)
@@ -495,6 +636,10 @@ def render() -> None:
         _relationships(inc, graph)
     elif step == "Reasoning":
         _reasoning(inc, graph)
+    elif step == "Correlated telemetry":
+        _correlated_evidence(incident_id, version)
+    elif step == "Behavioral signals":
+        _behavioral_signals(incident_id, version)
     elif step == "Alerts & evidence":
         _alerts_and_evidence(inc, incident_id, version)
     elif step == "Investigation":

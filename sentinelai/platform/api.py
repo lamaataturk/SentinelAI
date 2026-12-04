@@ -178,6 +178,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def incident_versions(incident_id: str = Path(pattern=INCIDENT_ID)):
         return service.incident_versions(incident_id)
 
+    @app.get("/api/incidents/{incident_id}/evidence", tags=["incidents"])
+    def incident_evidence(incident_id: str = Path(pattern=INCIDENT_ID),
+                          version: int | None = Query(None, ge=1),
+                          limit: int = Query(100, ge=1, le=1000),
+                          offset: int = Query(0, ge=0)):
+        return service.incident_evidence(incident_id, version, limit=limit, offset=offset)
+
+    @app.get("/api/incidents/{incident_id}/signals", tags=["incidents"])
+    def incident_signals(incident_id: str = Path(pattern=INCIDENT_ID),
+                         version: int | None = Query(None, ge=1),
+                         limit: int = Query(100, ge=1, le=1000),
+                         offset: int = Query(0, ge=0)):
+        return service.incident_signals(incident_id, version, limit=limit, offset=offset)
+
+    @app.get("/api/incidents/{incident_id}/findings", tags=["incidents"])
+    def incident_findings(incident_id: str = Path(pattern=INCIDENT_ID),
+                          version: int | None = Query(None, ge=1),
+                          limit: int = Query(100, ge=1, le=1000),
+                          offset: int = Query(0, ge=0)):
+        return service.incident_findings(incident_id, version, limit=limit, offset=offset)
+
     @app.get("/api/incidents/{incident_id}/alerts", tags=["incidents"])
     def incident_alerts(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1),
                         limit: int | None = Query(None, ge=1, le=5000), offset: int = Query(0, ge=0),
@@ -211,6 +232,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                  sustained: bool | None = None, incident_id: str | None = Query(None, pattern=INCIDENT_ID)):
         return service.list_findings(network=network, category=category, host=host, limit=limit, offset=offset,
                                      sort=sort, sustained=sustained, incident=incident_id)
+
+    @app.get("/api/findings/rollup", tags=["findings"])
+    def findings_rollup(network: str | None = Query(None, max_length=100),
+                        category: Literal[FINDING_CATEGORIES] | None = None,
+                        host: str | None = Query(None, max_length=100),
+                        limit: int | None = Query(None, ge=1, le=5000), offset: int = Query(0, ge=0)):
+        return service.rollup_findings(network=network, category=category, host=host, limit=limit, offset=offset)
 
     @app.get("/api/findings/{finding_id}", tags=["findings"])
     def finding(finding_id: str = Path(pattern=FINDING_ID), max_refs: int | None = Query(None, ge=1, le=50000),

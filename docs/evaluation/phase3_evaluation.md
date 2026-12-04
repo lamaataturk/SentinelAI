@@ -341,3 +341,7 @@ SENTINELAI_REAL_DATA=1 .venv/bin/python -m pytest -q tests/test_phase3_real_data
 ```
 
 (The pipeline, findings and verification commands are repeated per network with its feature file.)
+
+## Phase 4 update (4 Dec 2026): re-run counts
+
+The chain was re-run on all six networks on another machine (`docs/evaluation/investigation_agent_evaluation.md`). All 20 checks pass on every network and every database stays byte-identical. The alert and incident counts differ slightly from the table in section 2: for example fox has 107,778 alerts and 35 incidents (here 107,775 / 36), and the test networks have 612,459 alerts in total (here 612,164). The re-run reproduces the M-6 confusion counts and the 2 Dec published integration run exactly. The runs in this document used a Detection bundle retrained on a different machine. The numbers above are kept as they were measured.

@@ -187,6 +187,15 @@ def test_scenario_1_reviewed_evidence_gives_a_new_version_rated_high(tmp_path):
     # The version-1 assessment is kept (history), still Medium.
     v1 = current_assessment(memory, before[attack_id])
     assert v1["severity"] == "Medium"
+    assert memory.investigation_observations()
+    assert next(u for u in memory.read("IncidentUpdate")
+                if u["incident_id"] == attack_id and u["version"] == 1) == before[attack_id]
+
+    # A fresh InvestigationAgent reloads the append-only observations from the same SQLite
+    # memory; it must not write a later version that forgets the analyst's evidence.
+    restarted = InvestigationAgent(external_sources=EXTERNAL_SOURCES)
+    assert restarted.investigate_network("scenario1", memory) == []
+    assert memory.latest_incident(attack_id) == after
     check_pipeline_consistency(memory, reports)
 
     # The API serves the latest version and its High assessment.

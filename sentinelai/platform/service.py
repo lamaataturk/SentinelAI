@@ -14,6 +14,7 @@ as the agents wrote them.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter
@@ -34,6 +35,8 @@ from sentinelai.platform.reviews import ReviewStore, recommendation_fingerprint,
 from sentinelai.platform.shared_memory import SharedMemory
 from sentinelai.reporting.reporting_agent import ReportingAgent
 from sentinelai.reporting.traceability import EvidenceValidator
+from sentinelai.investigation.anomaly import AnomalySignalStore
+from sentinelai.telemetry.store import EvidenceStore
 
 FRAMEWORKS_DIR = ROOT / "sentinelai" / "frameworks"
 REPORT_ID_RE = re.compile(r"^repreq-[A-Za-z0-9_-]{1,120}$")
@@ -109,8 +112,9 @@ def _notes(value) -> list[str]:
 class PlatformService:
     def __init__(self, settings: Settings):
         self.settings = settings
-        Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.memory = SharedMemory(str(settings.db_path))
+        self.evidence = EvidenceStore(str(settings.db_path))
+        self.anomaly_signals = AnomalySignalStore(str(settings.db_path))
         self.reviews = ReviewStore(str(settings.db_path))
         self.validator = EvidenceValidator()
         self.insights = Insights(self)
@@ -484,10 +488,98 @@ class PlatformService:
 
     def incident_versions(self, incident_id: str) -> dict:
         _, versions = self._incident(incident_id)
-        return {"incident_id": incident_id, "items": [
-            {"message_id": v["message_id"], "version": v["version"], "created_at": v["created_at"],
-             "alert_count": len(v["alert_ids"]), "confidence": v["confidence"], "status": v["status"]}
-            for v in versions]}
+        assessments = {a["incident_version"]: a for a in self._assessments_for(incident_id)}
+        alert_evidence = {a["message_id"]: set(a["evidence_refs"]) for a in self.alerts()}
+        stored_observations = self.memory.investigation_observations()
+        observation_alerts = {}
+        observation_origins = {}
+        for observation in stored_observations:
+            observation_alerts.setdefault(observation["evidence_ref"], set()).add(observation["alert_id"])
+            observation_origins.setdefault(observation["evidence_ref"], set()).add(observation["origin"])
+        items, prior_refs = [], set()
+        for version in versions:
+            current_refs = set()
+            findings = []
+            for field, key in (("technique", "candidate_techniques"), ("stage", "stage_hypotheses")):
+                for finding in version[key]:
+                    refs = set(finding["evidence_refs"])
+                    current_refs.update(refs)
+                    findings.append((field, finding, refs))
+            new_observations = []
+            for field, finding, refs in findings:
+                finding_alerts = [r[6:] for r in refs if r.startswith("alert:")]
+                original_refs = set().union(*(alert_evidence.get(alert_id, set())
+                                              for alert_id in finding_alerts))
+                added_raw = sorted(ref for ref in refs - prior_refs
+                                   if ref.startswith("raw_log:") and ref not in original_refs)
+                if added_raw:
+                    bound_alerts = sorted({alert_id for ref in added_raw
+                                           for alert_id in observation_alerts.get(ref, set())})
+                    origins = {origin for ref in added_raw for origin in observation_origins.get(ref, set())}
+                    evidence_class = ("unverified_untracked" if not origins else
+                                      "synthetic_demo" if "synthetic_demo" in origins else
+                                      "unverified_legacy" if "unverified_legacy" in origins else
+                                      "analyst_observation" if "analyst_observation" in origins else
+                                      "raw_telemetry" if "raw_telemetry" in origins else "unverified_legacy")
+                    new_observations.append({
+                        "finding_type": field,
+                        "finding": finding.get("technique_id", finding.get("stage")),
+                        "support": finding["support"],
+                        "alert_ids": bound_alerts,
+                        "alert_binding_available": bool(bound_alerts),
+                        "alerts_referenced": len(finding_alerts),
+                        "evidence_refs": added_raw,
+                        "evidence_class": evidence_class,
+                    })
+            assessment = assessments.get(version["version"])
+            items.append({
+                "message_id": version["message_id"], "version": version["version"],
+                "created_at": version["created_at"], "alert_count": len(version["alert_ids"]),
+                "confidence": version["confidence"], "status": version["status"],
+                "severity": assessment["severity"] if assessment else None,
+                "policy_rule_id": assessment["policy_rule_id"] if assessment else None,
+                "new_observations": new_observations,
+            })
+            prior_refs = current_refs
+        return {"incident_id": incident_id, "items": items}
+
+    def incident_evidence(self, incident_id: str, version: int | None = None, *,
+                          limit: int = 100, offset: int = 0) -> dict:
+        incident, _ = self._incident(incident_id, version)
+        items = self.evidence.records_for_incident(incident_id, incident["version"],
+                                                   limit=limit, offset=offset)
+        return {"incident_id": incident_id, "version": incident["version"],
+                "items": items, "total": self.evidence.count_for_incident(incident_id, incident["version"]),
+                "offset": offset, "limit": limit}
+
+    def incident_signals(self, incident_id: str, version: int | None = None, *,
+                         limit: int = 100, offset: int = 0) -> dict:
+        incident, _ = self._incident(incident_id, version)
+        result = self.anomaly_signals.for_incident(incident_id, incident["version"],
+                                                   limit=limit, offset=offset)
+        return {"incident_id": incident_id, "version": incident["version"], **result}
+
+    def incident_findings(self, incident_id: str, version: int | None = None, *, limit: int = 100,
+                          offset: int = 0) -> dict:
+        """The incident version's anomaly signals grouped into behavioural findings (model output only)."""
+        incident, _ = self._incident(incident_id, version)
+        grouped = self.anomaly_signals.findings_for_incident(incident_id, incident["version"])
+        findings = sorted(grouped["findings"], key=lambda f: (-f["signals"], f["first_seen"]))
+        page = findings[offset:offset + limit]
+        for f in page:
+            f["evidence_refs_total"] = len(f["evidence_refs"])
+            f["evidence_refs"] = f["evidence_refs"][:20]
+        return {"incident_id": incident_id, "version": incident["version"], "findings": page,
+                "total": len(findings), "signals": grouped["signals"], "sustained": grouped.get("sustained", 0),
+                "isolated": grouped.get("isolated", 0),
+                "persistent_across_windows": sum(f["adjacent_windows"] > 1 for f in findings),
+                "direct_alert_overlap": sum(f["detection_overlap"] == "direct_alert_match" for f in findings),
+                "no_direct_alert_match": sum(f["detection_overlap"] == "no_direct_alert_match" for f in findings),
+                "limit": limit, "offset": offset,
+                "note": "Behavioural findings group model anomaly signals by incident, source host, target service "
+                        "and 15-minute window. 'Sustained' is a within-window flow-count label; adjacent-window "
+                        "persistence is separate. No direct alert match is not proof of novelty or maliciousness. "
+                        "Findings are not attack evidence and map no technique, stage or severity."}
 
     # ------------------------------------------------------------ behavioural findings
     @property
@@ -555,6 +647,52 @@ class PlatformService:
                 "total": len(items), "offset": offset,
                 "by_category": dict(Counter(f["category"] for f in items)),
                 "findings": [self._finding_view(f, PREVIEW) for f in page]}
+
+    @staticmethod
+    def _rollup_key(f: dict) -> tuple:
+        """Findings belong together only when the same host shows the same behaviour: same network,
+        source host, category and primary deviation (feature and direction)."""
+        devs = (f.get("behavior") or {}).get("deviations") or []
+        primary = f"{devs[0]['feature']} {devs[0]['direction']}" if devs else "no deviation recorded"
+        return f.get("network"), f["source_host"], f["category"], primary
+
+    def rollup_findings(self, *, network=None, category=None, host=None, limit=None, offset=0) -> dict:
+        """Per-host roll-up of findings. A view only: the findings themselves are not changed or merged,
+        every finding ID stays listed under its group, and each stays reachable through /api/findings."""
+        items = [f for f in self.findings
+                 if (network is None or f.get("network") == network)
+                 and (category is None or f.get("category") == category)
+                 and (host is None or f.get("source_host") == host)]
+        groups: dict[tuple, dict] = {}
+        for f in sorted(items, key=lambda f: (f["time_window"]["start"], f["finding_id"])):
+            key = self._rollup_key(f)
+            g = groups.setdefault(key, {"network": key[0], "source_host": key[1], "category": key[2],
+                                        "primary_deviation": key[3], "occurrences": 0, "finding_ids": [],
+                                        "first_start": f["time_window"]["start"], "last_end": f["time_window"]["end"],
+                                        "services": Counter(), "supporting_flows": 0, "alerted_flows": 0,
+                                        "sustained_occurrences": 0, "incident_refs": set(), "peak_score": None})
+            g["occurrences"] += 1
+            g["finding_ids"].append(f["finding_id"])
+            g["last_end"] = max(g["last_end"], f["time_window"]["end"])
+            g["services"].update(f.get("services") or {})
+            g["supporting_flows"] += f.get("supporting_flows", 0)
+            g["alerted_flows"] += (f.get("detection_overlap") or {}).get("alerted_flows", 0)
+            g["sustained_occurrences"] += bool(f["time_window"].get("sustained"))
+            g["incident_refs"].update(f.get("incident_refs") or [])
+            peak = (f.get("anomaly_score") or {}).get("peak")
+            if peak is not None:
+                g["peak_score"] = peak if g["peak_score"] is None else max(g["peak_score"], peak)
+        rows = sorted(groups.values(), key=lambda g: (-g["occurrences"], g["first_start"]))
+        for g in rows:
+            g["group_id"] = "fgroup-" + hashlib.sha256("|".join(map(str, (g["network"], g["source_host"], g["category"],
+                                                                        g["primary_deviation"]))).encode()).hexdigest()[:16]
+            g["services"] = dict(g["services"].most_common())
+            g["incident_refs"] = sorted(g["incident_refs"])
+        page = rows[offset: None if limit is None else offset + limit]
+        return {"available": self.findings_available, "error": self._findings_state[1],
+                "notice": "A roll-up groups findings of the same host, category and primary deviation. Each finding is "
+                          "kept and listed by ID; open it through /api/findings/{finding_id}.",
+                "groups_total": len(rows), "findings_total": len(items), "offset": offset, "groups": page}
 
     def get_finding(self, finding_id: str, *, max_refs: int | None = None, refs_offset: int = 0) -> dict:
         """One finding. By default every reference; max_refs / refs_offset page the flow and alert refs
@@ -808,13 +946,16 @@ class PlatformService:
         alert_ids = set(incident["alert_ids"])
         stored = self.memory.message_ids("Alert")
         kb = self.knowledge
+        reviewed_refs = {o["evidence_ref"] for o in self.memory.investigation_observations()
+                         if o["origin"] == "analyst_observation" and
+                         o["verification_status"] == "verified"}
 
         def evidence(refs):
             checked = [self._classify_ref(r, alert_ids, stored) for r in refs]
             return {"evidence": _preview(checked, max_evidence), "evidence_total": len(checked),
                     "evidence_status": dict(Counter(e["status"] for e in checked)),
-                    # a reviewed log (raw_log:) among the references: evidence beyond the detector's own
-                    "reviewed_evidence": any(r.startswith("raw_log:") for r in refs)}
+                    # Only provenance-tagged, verified analyst observations count as reviewed evidence.
+                    "reviewed_evidence": bool(set(refs) & reviewed_refs)}
 
         techniques = []
         for t in incident["candidate_techniques"]:

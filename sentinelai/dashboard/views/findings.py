@@ -41,7 +41,7 @@ def finding_card(f: dict) -> None:
             f"<div style='border-left:4px dashed {FINDING_COLOR};padding-left:10px'>"
             f"<b>{theme.esc(f['finding_id'])}</b> "
             + theme.badge("Behavioural finding (not an alert)", FINDING_COLOR)
-            + theme.badge(label, color) + theme.badge(f"Confidence: {f['confidence']}", "#94A3B8")
+            + theme.badge(label, color) + theme.badge(f"Anomaly confidence: {f['confidence']}", "#94A3B8")
             + "</div>")
         dst = ", ".join(f"{d['ip']} ({d['flows']})" for d in f["destinations"]["top_hosts"])
         ports = ", ".join(f"{p['port']} ({p['flows']})" for p in f["destinations"]["top_ports"])
@@ -111,12 +111,17 @@ def render() -> None:
         with col:
             theme.metric(label, counts.get(cat, 0), color=color)
 
+    view = st.radio("View", ["Individual findings", "Grouped by host and behaviour"], horizontal=True,
+                    key="finding-view", label_visibility="collapsed")
     c1, c2, c3, c4 = st.columns([2, 2, 1.4, 1.2])
     with c1:
         category = st.selectbox("Category", [None, *CATEGORY_LABELS],
                                 format_func=lambda c: "All" if c is None else CATEGORY_LABELS[c][0])
     with c2:
         host = st.text_input("Source host", "").strip() or None
+    if view.startswith("Grouped"):
+        _grouped(category, host)
+        return
     with c3:
         sort = st.selectbox("Sort by", list(SORTS), format_func=SORTS.get)
     with c4:
@@ -141,3 +146,35 @@ def render() -> None:
     ids = [f["finding_id"] for f in page["findings"]]
     chosen = st.selectbox("Open a finding", ids, key="finding-open")
     finding_card(next(f for f in page["findings"] if f["finding_id"] == chosen))
+
+
+def _grouped(category, host) -> None:
+    """Per-host roll-up: findings of the same host, category and primary deviation, each kept by ID."""
+    data = fetch("/api/findings/rollup", category=category, host=host)
+    if not data["groups_total"]:
+        theme.empty("No finding matches these filters.")
+        return
+    st.caption(f"{data['findings_total']:,} finding(s) in {data['groups_total']:,} group(s). " + data["notice"])
+    st.dataframe(pd.DataFrame([{
+        "host": g["source_host"], "behaviour (primary deviation)": g["primary_deviation"],
+        "category": CATEGORY_LABELS.get(g["category"], (g["category"],))[0], "occurrences": g["occurrences"],
+        "sustained": g["sustained_occurrences"], "first seen": g["first_start"], "last seen": g["last_end"],
+        "flows": g["supporting_flows"], "alerted flows": g["alerted_flows"],
+        "services": ", ".join(f"{k} {v}" for k, v in list(g["services"].items())[:3]),
+        "incidents": ", ".join(g["incident_refs"]) or "none"} for g in data["groups"]]),
+        hide_index=True, use_container_width=True, height=min(420, 38 + 35 * len(data["groups"])))
+    labels = {g["group_id"]: f"{g['source_host']} · {g['primary_deviation']} · {g['occurrences']} occurrence(s)"
+              for g in data["groups"]}
+    gid = st.selectbox("Expand a group", list(labels), format_func=labels.get, key="finding-group")
+    group = next(g for g in data["groups"] if g["group_id"] == gid)
+    occurrences = [fetch(f"/api/findings/{fid}", max_refs=50) for fid in group["finding_ids"][:100]]
+    st.dataframe(pd.DataFrame([{
+        "finding": f["finding_id"], "start": f["time_window"]["start"], "end": f["time_window"]["end"],
+        "windows": f["time_window"]["windows"], "flows": f["supporting_flows"],
+        "alerted share": f["detection_overlap"]["share"], "peak score": f["anomaly_score"]["peak"],
+        "evidence refs": f["evidence_refs_total"]} for f in occurrences]), hide_index=True,
+        use_container_width=True, height=min(320, 38 + 35 * len(occurrences)))
+    if len(group["finding_ids"]) > 100:
+        st.caption(f"First 100 of {len(group['finding_ids']):,} occurrences shown; filter by host to narrow.")
+    chosen = st.selectbox("Open one occurrence", [f["finding_id"] for f in occurrences], key="finding-group-open")
+    finding_card(next(f for f in occurrences if f["finding_id"] == chosen))
