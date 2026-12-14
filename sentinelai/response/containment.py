@@ -103,11 +103,13 @@ class PlannedAction:
 
 
 def _is_ip(value) -> bool:
+    """A real host address that an action can target: loopback (a host talking to its own local
+    resolver), link-local, multicast and unspecified addresses are never containment targets."""
     try:
-        ipaddress.ip_address(str(value))
-        return True
+        ip = ipaddress.ip_address(str(value))
     except ValueError:
         return False
+    return not (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified)
 
 
 def _top(counter: Counter, limit: int = MAX_TARGETS) -> list[str]:

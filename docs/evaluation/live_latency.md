@@ -19,43 +19,44 @@ The trigger of an incident is the flow of the alert, among those in the incident
 
 Caveat for the slides: a real Netflow exporter sends a record when the flow ends (or at its active timeout, often 60 s or more), so a real deployment adds the flow's duration or that timeout to every number below.
 
-## fox at x60 (measured 14 Dec 2026)
+## fox at x60 (measured 14 Dec 2026, final defaults)
 
-Run on the attack day, 18 Jan 2022 (99,965 flows, 56,505 of them attack flows; the 5 minutes before midnight are replayed too so every 18 Jan flow has a full window), from the original archive `fox_netflows.zip` with the deployed `malak_random_forest.joblib`, adaptive rules and containment on, on a 2-core cloud VM (Python 3.13):
+Run on the attack day, 18 Jan 2022 (99,965 flows, 56,505 of them attack flows; the 5 minutes before midnight are replayed too so every 18 Jan flow has a full window), from the original archive `fox_netflows.zip` with the deployed `malak_random_forest.joblib`, adaptive rules with the tuned floors (`docs/evaluation/adaptive_rules.md`) and containment on, on a 2-core cloud VM (Python 3.13):
 
 ```
 python scripts/run_live.py --network fox --source zip --speed 60 --start 2022-01-17T23:55:00Z --end 2022-01-19T00:00:00Z
 ```
 
-**fox, 18 Jan 2022 (attack day), replayed at x60 from the original archive, 99,974 flows**
+**fox, 18 Jan 2022 (attack day), replayed at x60 from the original archive, 99,974 flows, final defaults**
 
 | Metric | n | Mean | p50 | p95 | Max |
 |---|---:|---:|---:|---:|---:|
-| Detection latency (event to alert) | 56,788 | 4.13 s | 4.72 s | 6.87 s | 7.30 s |
-| Ingest to alert (processing only) | 56,788 | 98.5 ms | 59.7 ms | 217.8 ms | 2.88 s |
-| Scoring (features+RF+rules) | 56,788 | 17.5 ms | 8.7 ms | 22.9 ms | 685.1 ms |
-| Replay lag | 56,788 | 4.03 s | 4.64 s | 6.81 s | 7.22 s |
-| Time to incident | 11 | 16.89 s | 6.20 s | 44.27 s | 45.89 s |
-| Time to assessment | 11 | 28.08 s | 6.55 s | 82.58 s | 82.91 s |
-| Time to containment | 11 | 28.18 s | 6.70 s | 82.68 s | 83.01 s |
-| End to end (to report) | 11 | 32.11 s | 13.21 s | 88.17 s | 88.43 s |
-| Incident update | 221 | 1.54 s | 244.3 ms | 7.44 s | 49.84 s |
+| Detection latency (event to alert) | 53,776 | 3.59 s | 2.74 s | 12.18 s | 12.44 s |
+| Ingest to alert (processing only) | 53,776 | 94.7 ms | 56.7 ms | 195.1 ms | 2.15 s |
+| Scoring (features+RF+rules) | 53,776 | 10.2 ms | 8.3 ms | 15.6 ms | 715.8 ms |
+| Replay lag | 53,776 | 3.50 s | 2.68 s | 12.13 s | 12.38 s |
+| Time to incident | 5 | 12.15 s | 4.89 s | 35.96 s | 41.39 s |
+| Time to assessment | 5 | 20.17 s | 5.30 s | 67.50 s | 80.72 s |
+| Time to containment | 5 | 20.24 s | 5.41 s | 67.58 s | 80.78 s |
+| End to end (to report) | 5 | 23.21 s | 10.65 s | 72.22 s | 85.33 s |
+| Incident update | 139 | 1.37 s | 145.3 ms | 8.12 s | 36.66 s |
 
-Run facts: 1,444 s wall for 24 h 5 min of event time (x60 kept up); 56,788 alerts, 11 incidents, 235 incident versions, each assessed (all Low, so containment was `log_only` 11 times), 35 reports written and 195 requests superseded by a newer version; 0 contract or reference errors, 0 dispatcher errors, audit chain intact. The Detection Agent was busy 276 s and the dispatcher 517 s.
+Run facts: 1,444 s wall for 24 h 5 min of event time (x60 kept up overall); 53,776 alerts, exactly the batch Detection Agent's on the same flows (52,059 attack flows of 56,505, 1,717 benign; evaluation only, after the run); the thresholds never moved (version 1); 5 incidents, 145 incident versions, each assessed (all Low); containment logged all 5 and watched the hosts named by T1048 / T1595 (6 monitoring actions); 23 reports written and 120 requests superseded by a newer version; 0 contract or reference errors, 0 dispatcher errors, audit chain intact. The Detection Agent was busy 222 s and the dispatcher 365 s.
 
 How to read it:
 
-* **Processing per flow is fast** (scoring 9 ms median, ingest to alert 60 ms median). Detection latency (event to alert) is dominated by **replay lag**: during the scan, flows arrive faster than about 60 per second (the agent's throughput at about 17 ms per flow on 2 cores, shared with the dispatcher thread), so flows queue for up to 7 s. That backlog is the real cost of a burst, not a measurement artefact.
-* **Incidents split into two groups.** Those created while the dispatcher was idle took 0.1 to 0.2 s to incident and 0.1 to 0.3 s end to end, including the main attack incident `inc-fox-77b7075fdda3` (54,334 alerts, the same incident ID as the batch run). Those whose first alert arrived during the attack burst waited 33 to 46 s for an incident and up to 88 s for a report, because each investigation pass re-reads every stored alert of the network (more than 50,000 by then) and each report validates the whole database first.
-* **Incident updates**: median 0.24 s, p95 7.4 s, max 50 s, for the same reason.
+* **Processing per flow is fast** (scoring 8 ms median, ingest to alert 57 ms median). Detection latency (event to alert) is dominated by **replay lag**: during the scan, flows arrive faster than the agent handles them on 2 cores (shared with the dispatcher thread), so flows queue for up to 12 s. That backlog is the real cost of a burst at x60, not a measurement artefact.
+* **Incidents split into two groups.** Those created while the dispatcher was idle took about 0.1 s to incident and 0.13 to 0.17 s end to end, including the main attack incident `inc-fox-77b7075fdda3` (52,937 alerts, the same incident ID as the batch run). Those whose first alert arrived during the attack burst waited 5 to 41 s for an incident and up to 85 s for a report, because each investigation pass re-reads every stored alert of the network (more than 50,000 by then) and each report validates the whole database first.
+* **Incident updates**: median 0.15 s, p95 8.1 s, max 37 s, for the same reason.
+* An earlier run of this code with the first adaptive floors (3,012 more alerts) gave the same picture: detection mean 4.1 s, time to incident p95 44 s, end to end p95 88 s.
 
 ### Why the run uses the archive, not the feature file
 
-A first run replayed `features_fox.csv.gz` (`outputs/live_stream/fox-18jan`). Its live window features differed from the file for 42,819 of 99,965 flows, mostly `win5_conn_count` (lower in the replay). The cause is in the input, not the streaming code: the batch build on the same rounded records gives the same 42,815 differences. 351,546 of fox's 351,908 records have sub-millisecond start times, which the feature file rounds to the millisecond; 146,255 flows then share a start millisecond with another flow of the same host (mostly scan probes), and flows that start at the same time do not see each other in the past-only window. From the archive, the live window features equal the feature file for every 18 Jan flow (the only 4 differences are in the 5-minute warm-up before midnight, which has no earlier flows in the replay). **Replay from the archive** (`--source zip`, also what `--source auto` picks first). The latency numbers of the two runs are close (detection mean 5.1 s vs 4.1 s; time to incident p95 44 s in both).
+A first run replayed `features_fox.csv.gz` (`outputs/live_stream/fox-18jan`). Its live window features differed from the file for 42,819 of 99,965 flows, mostly `win5_conn_count` (lower in the replay). The cause is in the input, not the streaming code: the batch build on the same rounded records gives the same 42,815 differences. 351,546 of fox's 351,908 records have sub-millisecond start times, which the feature file rounds to the millisecond; 146,255 flows then share a start millisecond with another flow of the same host (mostly scan probes), and flows that start at the same time do not see each other in the past-only window. From the archive, the live window features equal the feature file for every 18 Jan flow (the only 4 differences are in the 5-minute warm-up before midnight, which has no earlier flows in the replay). **Replay from the archive** (`--source zip`, also what `--source auto` picks first). The latency numbers of the two runs are close (detection mean 5.1 s vs 4.1 s; time to incident p95 44 s in both; both with the first adaptive floors).
 
 ### Adaptive rules on fox
 
-This run used the first adaptive floors: on 18 Jan the ports rule went from 10 to 5 during the quiet night, giving 4,681 benign alerts instead of 1,717 with fixed thresholds, for 48 more attack flows. The policy was then re-chosen on the validation network santos (`docs/evaluation/adaptive_rules.md`): the floor is now the tuned value, which gives exactly the fixed-threshold alerts on fox (52,059 attack flows, 1,717 benign). The latencies above do not depend on this choice beyond the 3,000 fewer alerts to process.
+The first runs used the first adaptive floors: on 18 Jan the ports rule went from 10 to 5 during the quiet night, giving 4,681 benign alerts instead of 1,717 with fixed thresholds, for 48 more attack flows. The policy was then re-chosen on the validation network santos (`docs/evaluation/adaptive_rules.md`): the floor is now the tuned value, and the final run above gives exactly the fixed-threshold alerts on fox.
 
 ## Synthetic check (not AIT, not for the slides)
 

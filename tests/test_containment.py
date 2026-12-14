@@ -232,3 +232,17 @@ def test_containment_report_and_reporting_section(memory, enforcement, tmp_path)
 def test_action_ids_are_stable():
     assert action_id_for("inc-1", "block_ip", "1.2.3.4") == action_id_for("inc-1", "block_ip", "1.2.3.4")
     assert action_id_for("inc-1", "block_ip", "1.2.3.4") != action_id_for("inc-2", "block_ip", "1.2.3.4")
+
+
+def test_loopback_and_other_special_addresses_are_never_targets(memory):
+    """fox: a host querying its own resolver (127.0.0.1) carried T1048; watching loopback means nothing."""
+    import copy
+    engine = ContainmentEngine()
+    incident = copy.deepcopy(memory.latest_incident("inc-0001"))
+    alerts = {a["message_id"]: dict(a) for a in memory.read("Alert")}
+    for alert_id in ("alert-0007", "alert-0008"):
+        alerts[alert_id]["src_ip"] = "127.0.0.1"
+    for alert_id in ("alert-0001", "alert-0002", "alert-0003", "alert-0004"):
+        alerts[alert_id]["src_ip"] = "224.0.0.251"
+    targets = {p.target for p in engine.plan(memory.get("assess-0001"), incident, alerts)}
+    assert not targets & {"127.0.0.1", "224.0.0.251"}
