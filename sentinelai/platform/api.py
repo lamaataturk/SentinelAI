@@ -9,8 +9,12 @@ or  python -m uvicorn sentinelai.platform.api:app --host 127.0.0.1 --port 8000
 Interactive API docs: http://127.0.0.1:8000/docs
 
 The API reads agent messages through SharedMemory and only ever writes:
-  * human review decisions (separate `human_reviews` table), and
-  * ReportRequest messages + report files through the existing Reporting Agent.
+  * human review decisions (separate `human_reviews` table),
+  * ReportRequest messages + report files through the existing Reporting Agent,
+  * analyst alert feedback (`alert_feedback`) and a reset of the adaptive rule
+    thresholds (`rule_threshold_log`), and
+  * analyst ContainmentAction messages (undo / confirm) and the SIMULATED enforcement
+    tables they change (14 Dec 2026). Nothing real is ever blocked or isolated.
 It never executes a recommendation.
 """
 from __future__ import annotations
@@ -28,6 +32,7 @@ from sentinelai.contracts.messages import DETECTORS, IDS_SOURCES
 from sentinelai.platform.config import Settings
 from sentinelai.platform.reviews import DECISIONS, MAX_ANALYST_LENGTH, MAX_COMMENT_LENGTH, ReviewError
 from sentinelai.platform.service import AssistantUnavailable, Conflict, NotFound, PlatformService
+from sentinelai.response.containment import ContainmentError
 
 log = logging.getLogger("sentinelai.api")
 
@@ -38,6 +43,8 @@ INCIDENT_ID = r"^inc-[A-Za-z0-9_.-]{1,120}$"
 ASSESSMENT_ID = r"^assess-[A-Za-z0-9_.-]{1,120}$"
 REPORT_ID = r"^repreq-[A-Za-z0-9_-]{1,120}$"
 FINDING_ID = r"^fnd-[A-Za-z0-9_-]{1,120}$"
+ACTION_ID = r"^act-[0-9a-f]{16}$"
+NETWORK = r"^[A-Za-z0-9_.-]{1,100}$"
 FINDING_CATEGORIES = ("explained_by_alerts", "overlaps_alerts", "unexplained_suspicious",
                       "unusual_likely_benign", "insufficient_evidence")
 
@@ -72,6 +79,22 @@ class ReviewOut(BaseModel):
 
 class ReportIn(BaseModel):
     assessment_id: str = Field(pattern=ASSESSMENT_ID)
+
+
+class FeedbackIn(BaseModel):
+    verdict: Literal["confirmed", "rejected"]
+    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Free-text label. Not authenticated.")
+    comment: str = Field(default="", max_length=MAX_COMMENT_LENGTH)
+
+
+class RuleResetIn(BaseModel):
+    network: str = Field(pattern=NETWORK)
+    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH)
+
+
+class ContainmentDecisionIn(BaseModel):
+    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Free-text label. Not authenticated.")
+    comment: str = Field(default="", max_length=MAX_COMMENT_LENGTH)
 
 
 class AskIn(BaseModel):
@@ -114,6 +137,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(AssistantUnavailable)
     async def _assistant_unavailable(_: Request, exc: AssistantUnavailable):
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(ContainmentError)
+    async def _containment_error(_: Request, exc: ContainmentError):
+        return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
 
     @app.exception_handler(ReviewError)
     async def _review_error(_: Request, exc: ReviewError):
@@ -367,6 +394,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/validation", tags=["validation"])
     def validation():
         return service.validation()
+
+    # --------------------------------------------------------- live features (14 Dec 2026)
+    @app.get("/api/live", tags=["live"])
+    def live(limit: int = Query(25, ge=1, le=200)):
+        return service.operations.live(limit)
+
+    @app.get("/api/rules", tags=["live"])
+    def rules():
+        return service.operations.rules()
+
+    @app.get("/api/rules/history", tags=["live"])
+    def rule_history(network: str | None = Query(None, pattern=NETWORK), limit: int = Query(500, ge=1, le=5000)):
+        return service.operations.rule_history(network, limit)
+
+    @app.post("/api/rules/reset", status_code=201, tags=["live"])
+    def reset_rules(body: RuleResetIn):
+        try:
+            return service.operations.reset_rules(body.network, body.analyst)
+        except LookupError as exc:
+            raise NotFound(str(exc)) from exc
+
+    @app.post("/api/alerts/{alert_id}/feedback", status_code=201, tags=["live"])
+    def alert_feedback(body: FeedbackIn, alert_id: str = Path(pattern=ALERT_ID)):
+        try:
+            return service.operations.alert_feedback(alert_id, body.verdict, body.analyst, body.comment)
+        except LookupError as exc:
+            raise NotFound(str(exc)) from exc
+
+    @app.get("/api/containment", tags=["containment"])
+    def containment(incident_id: str | None = Query(None, pattern=INCIDENT_ID)):
+        return service.operations.containment(incident_id)
+
+    @app.get("/api/incidents/{incident_id}/containment", tags=["containment"])
+    def incident_containment(incident_id: str = Path(pattern=INCIDENT_ID)):
+        return service.operations.incident_containment(incident_id)
+
+    @app.post("/api/containment/{action_id}/undo", status_code=201, tags=["containment"])
+    def undo_containment(body: ContainmentDecisionIn, action_id: str = Path(pattern=ACTION_ID)):
+        return service.operations.decide(action_id, "undo", body.analyst, body.comment)
+
+    @app.post("/api/containment/{action_id}/approve", status_code=201, tags=["containment"])
+    def approve_containment(body: ContainmentDecisionIn, action_id: str = Path(pattern=ACTION_ID)):
+        return service.operations.decide(action_id, "approve", body.analyst, body.comment)
+
+    @app.get("/api/timing", tags=["live"])
+    def timing(max_incidents: int = Query(200, ge=1, le=5000)):
+        return service.operations.timing_report(max_incidents)
 
     @app.get("/api/meta/decisions", tags=["system"])
     def decisions():
