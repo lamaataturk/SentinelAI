@@ -162,6 +162,8 @@ The Random Forest is not retrained while running; only the three rule thresholds
 4. *The drift guard stops the slow shift.* Six rises in a row is what a deliberate shift looks like; the rule then stops rising and a safety event is logged on the dashboard until an analyst looks (`test_drift_guard_pauses_rises_and_reset_restores`).
 5. *Everything is visible and reversible.* Each alert records the version that fired, every change has a reason, and one click restores the tuned values.
 
+**Measured on fox, 18 Jan 2022, at x60 (`docs/evaluation/live_latency.md`):** adaptation lowered `R-MANY-PORTS-5MIN` from 10 to its lower bound 5 during the quiet night (5 to 12 learning hosts, at most 4 ports each), and the DNS rules did not change. Against the fixed tuned thresholds on the same flows, it alerted on 48 more attack flows (52,107 vs 52,059 of 56,505) but on 2,964 more benign flows (4,681 vs 1,717): precision 91.8% instead of 96.8%. So on AIT the baseline makes the ports rule too sensitive. **Team decision:** raise the ports rule's lower bound to the tuned 10, require more hosts or a full day of traffic before the first change, or keep adaptive rules off by default (`--no-adaptive`) and switch them on per network once analyst feedback exists.
+
 Residual risk: an attacker who controls many hosts and stays under every detector for hours can still raise a rule up to its bound; the RF score is unaffected by thresholds, so it still alerts on what it learned.
 
 ## Tests

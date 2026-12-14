@@ -329,6 +329,8 @@ All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_l
 * No authentication or user accounts; local use only.
 * Live mode replays recorded Netflow records; it does not capture packets. A flow is emitted when the replay clock reaches its **start** (the window features are defined in start order); a real exporter sends a record when the flow ends or at its active timeout, which adds that time to every latency.
 * In live mode the Investigation Agent re-investigates all alerts of the network on each wake-up and the Reporting Agent validates the whole database for each report (37 s on full fox), so incident and report latency grow with the number of stored alerts. See `docs/evaluation/live_latency.md`.
+* Adaptive rules made the ports rule too sensitive on fox (threshold 10 → 5 learned from the quiet night): 2,964 more benign alerts for 48 more attack flows on 18 Jan. Team decision pending; `--no-adaptive` keeps the tuned thresholds (`docs/evaluation/live_latency.md`).
+* Replay from the archive, not the feature file: the feature file rounds start times to the millisecond, which changes the window features of 43% of fox's 18 Jan flows.
 * Containment follows the unchanged severity policy, so on the AIT test networks (all incidents Low from detector evidence) it is `log_only` until reviewed evidence raises a severity.
 
 ## Testing

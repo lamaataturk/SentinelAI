@@ -178,8 +178,8 @@ def main(argv=None) -> int:
     table_md = results_table(report, title)
     (out / "latency_results.md").write_text(
         table_md + "\nDefinitions: see sentinelai/platform/timing.py. Wall-clock seconds on the machine that "
-        "ran the replay; event-to-alert starts when the replay hands the flow record over (a real exporter "
-        "sends it when the flow ends, which adds the flow's duration).\n")
+        "ran the replay; 'event' is when the replay clock reached the flow's start, so the numbers include any "
+        "backlog (a real exporter sends a record when the flow ends, which adds the flow's duration).\n")
     incidents = sorted({m["incident_id"] for m in messages if m["message_type"] == "IncidentUpdate"})
     reports_dir.mkdir(parents=True, exist_ok=True)
     for incident_id in incidents:
