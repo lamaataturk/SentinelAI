@@ -58,6 +58,63 @@ def _action(item: dict, analyst: str) -> None:
             st.rerun()
 
 
+def _review_form(incident_id: str, analyst: str) -> None:
+    """Low -> higher: confirm a technique with the log you checked (sentinelai/platform/review_escalation.py)."""
+    theme.section(f"Raise the severity with reviewed evidence · {incident_id}")
+    try:
+        options = client().get(f"/api/incidents/{incident_id}/review-options")
+    except ApiError as exc:
+        theme.empty(f"Not available for this incident: {exc.detail}")
+        return
+    theme.html_block(theme.severity_badge(options["severity"])
+                     + theme.badge(f"Policy: {options['policy_rule_id'] or 'not assessed'}", "#38BDF8")
+                     + theme.badge(f"version {options['version']}", "#94A3B8"))
+    st.caption("Detector alerts alone only give weak support, so incidents stay Low. Check the real log behind an "
+               "alert first; then name that log here. The technique becomes strong, the Investigation Agent writes a "
+               "new version, the unchanged policy re-rates it (one strong technique: Medium; three linked stages with "
+               "strong Actions on Objectives: High) and containment escalates on the simulated layer.")
+    if not options["live_agent_incident"]:
+        theme.empty("This incident was not written by the live Investigation Agent (demo fixtures), so it cannot be "
+                    "re-investigated.")
+        return
+    proposed = [t for t in options["techniques"] if t["alerts"]]
+    if not proposed:
+        theme.empty("No technique of this incident cites an alert yet.")
+        return
+    with st.form(f"ct-review-{incident_id}", clear_on_submit=False):
+        c1, c2 = st.columns(2)
+        proposed.sort(key=lambda t: (not t["can_become_strong"], t["technique_id"]))
+        names = {t["technique_id"]: f"{t['technique_id']} {t['name'] or ''} · now {t['support']}"
+                                    + (f" · stage {t['stage']}" if t["stage"] else "")
+                                    + ("" if t["can_become_strong"] else " · stays weak: source not declared external")
+                 for t in proposed}
+        technique = c1.selectbox("Technique you confirmed", list(names), format_func=names.get)
+        chosen = next(t for t in proposed if t["technique_id"] == technique)
+        alert = c2.selectbox(f"Alert you checked ({chosen['alerts_total']} cite it; first 20 shown)", chosen["alerts"])
+        evidence = st.text_input("Log you checked (raw_log reference)", max_chars=300,
+                                 placeholder="raw_log:dns-server/query.log#2022-01-18T13:05")
+        stage = st.text_input("Second, independent log for the Kill Chain stage (optional)", max_chars=300,
+                              placeholder="raw_log:egress-proxy/access.log#2022-01-18T13:05")
+        if st.form_submit_button("Confirm evidence and re-rate", type="primary"):
+            try:
+                _, body = client().post(f"/api/incidents/{incident_id}/evidence",
+                                        {"alert_id": alert, "technique_id": technique, "evidence_ref": evidence,
+                                         "stage_evidence_ref": stage or None, "analyst": analyst})
+                applied = body.get("applied")
+                if applied:
+                    sev = ", ".join(f"{a['incident_id']} v{a['version']}: {a['severity']} ({a['policy_rule_id']})"
+                                    for a in applied["assessments"]) or "no new assessment"
+                    acts = ", ".join(applied["containment"]) or "no new containment action"
+                    note = (body.get("result") or {}).get("note") or ""
+                    st.session_state["ct-flash"] = ("success" if not note else "warning",
+                                                    f"Evidence recorded. New rating: {sev}. Containment: {acts}. {note}")
+                else:
+                    st.session_state["ct-flash"] = ("success", "Evidence recorded. " + body.get("note", ""))
+            except ApiError as exc:
+                st.session_state["ct-flash"] = ("error", f"Not recorded: {exc.detail}")
+            st.rerun()
+
+
 def render() -> None:
     sys_info = system()
     theme.header("Containment",
@@ -66,7 +123,7 @@ def render() -> None:
                  "isolating a critical asset waits for your confirmation.")
     theme.demo_banner(sys_info)
     if flash := st.session_state.pop("ct-flash", None):
-        (st.success if flash[0] == "success" else st.error)(flash[1])
+        {"success": st.success, "warning": st.warning}.get(flash[0], st.error)(flash[1])
     data = fetch("/api/containment")
     items = data["items"]
     counts = {s: sum(i["status"] == s for i in items) for s in STATUS_COLORS}
@@ -113,6 +170,7 @@ def render() -> None:
                 st.markdown(f"- {theme.fmt_ts(n['at'])}: {n['text']}")
 
     if pick != "All incidents":
+        _review_form(pick, analyst)
         theme.section(f"Containment report · {pick}")
         report = fetch(f"/api/incidents/{pick}/containment")["report"]
         if report:

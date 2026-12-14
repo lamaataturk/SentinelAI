@@ -15,6 +15,7 @@ ContainmentAction messages plus the simulated tables they change. Nothing real i
 from __future__ import annotations
 
 import json
+import re
 from contextlib import closing
 
 from sentinelai.detection.adaptive import DEFAULT_BOUNDS, ThresholdStore
@@ -23,6 +24,15 @@ from sentinelai.platform.timing import TimingStore, latency_report, results_tabl
 from sentinelai.response.containment import (ContainmentError, action_states, analyst_decision,
                                              containment_report)
 from sentinelai.response.enforcement import SimulatedEnforcement
+from sentinelai.investigation.live import InvestigationAgent
+from sentinelai.platform.live import EventDispatcher
+from sentinelai.platform.review_escalation import (REVIEWABLE_TECHNIQUES, ReviewError, apply_reviewed_evidence,
+                                                   explain, record_reviewed_evidence)
+from sentinelai.reporting.reporting_agent import ReportingAgent
+from sentinelai.response.containment import ContainmentEngine
+from sentinelai.response.response_agent import DEMO_ASSET_INVENTORY, ResponseAgent
+
+_LIVE_INCIDENT = re.compile(r"^inc-[A-Za-z0-9_.-]+-[0-9a-f]{12}$")
 
 
 class Operations:
@@ -137,6 +147,67 @@ class Operations:
     def decide(self, action_id: str, decision: str, analyst: str = "", comment: str = "") -> dict:
         return analyst_decision(self.memory, self.enforcement, action_id, decision, analyst, comment)
 
+    # ------------------------------------------------------------------ reviewed evidence (Low -> higher)
+    def review_options(self, incident_id: str) -> dict:
+        incident = self.memory.latest_incident(incident_id)
+        if incident is None:
+            raise LookupError(f"incident {incident_id} not found")
+        assessment = next((a for a in reversed(self.memory.read("Assessment"))
+                           if a["incident_id"] == incident_id and a["incident_version"] == incident["version"]), None)
+        members = set(incident["alert_ids"])
+        options = []
+        for technique_id, rule in REVIEWABLE_TECHNIQUES.items():
+            found = next((t for t in incident["candidate_techniques"] if t["technique_id"] == technique_id), None)
+            cited = [r[6:] for r in (found or {}).get("evidence_refs", []) if r.startswith("alert:") and r[6:] in members]
+            options.append({"technique_id": technique_id, "name": (found or {}).get("name"),
+                            "support": (found or {}).get("support", "not proposed"),
+                            "stage": rule["stage"], "alerts": cited[:20], "alerts_total": len(cited),
+                            "can_become_strong": technique_id != "T1595" or bool(self._external_note(incident))})
+        live = self.live_status_state()
+        return {"incident_id": incident_id, "version": incident["version"],
+                "severity": assessment["severity"] if assessment else None,
+                "policy_rule_id": assessment["policy_rule_id"] if assessment else None,
+                "techniques": options, "live_agent_incident": _LIVE_INCIDENT.match(incident_id) is not None,
+                "replay_running": live == "running",
+                "how": "Confirm a technique only after checking the real log behind the alert. One strong technique "
+                       "gives Medium; three linked stages with strong Actions on Objectives give High (policy "
+                       "unchanged). Containment then escalates by itself."}
+
+    @staticmethod
+    def _external_note(incident) -> bool:
+        """True when a scan source of the incident is declared outside the network: the mapper then
+        proposes a Reconnaissance stage (sentinelai/frameworks/mapper.py, _map_scans), and only then
+        can a confirmed scan become strong."""
+        return any(s["stage"] == "reconnaissance" for s in incident["stage_hypotheses"]) or any(
+            t["technique_id"] == "T1595" and t["support"] == "strong" for t in incident["candidate_techniques"])
+
+    def live_status_state(self) -> str | None:
+        raw = get_meta(self.db_path, "live_status")
+        return json.loads(raw).get("state") if raw else None
+
+    def review_evidence(self, incident_id: str, alert_id: str, technique_id: str, evidence_ref: str,
+                        stage_evidence_ref: str | None = None, analyst: str = "", apply: bool = True) -> dict:
+        if not _LIVE_INCIDENT.match(incident_id):
+            raise ReviewError(409, "only incidents written by the live Investigation Agent (inc-<network>-<id>) "
+                                   "can be re-investigated; fixture incidents cannot")
+        stored = record_reviewed_evidence(self.memory, incident_id, alert_id, technique_id, evidence_ref,
+                                          stage_evidence_ref, analyst)
+        out = {"recorded": stored, "applied": None}
+        if self.live_status_state() == "running":
+            out["note"] = "A live replay is running: its dispatcher re-investigates within a second."
+            return out
+        if apply:
+            network = self.memory.get(alert_id)["network"]
+            inventory = {k: dict(v) for k, v in DEMO_ASSET_INVENTORY.items()}
+            dispatcher = EventDispatcher(
+                self.memory, InvestigationAgent(),
+                ResponseAgent(asset_inventory=inventory, containment=ContainmentEngine(self.enforcement, inventory)),
+                ReportingAgent(self.service.settings.reports_dir, flow_ids=self.service.flow_ids),
+                report_interval_s=0.0)
+            out["applied"] = apply_reviewed_evidence(self.memory, dispatcher, {network})
+            out["result"] = explain(self.memory, incident_id, technique_id)
+        return out
+
     # ------------------------------------------------------------------ timing
     def timing_report(self, max_incidents: int = 200) -> dict:
         key = (message_count(self.db_path), len(self.timing.rows()))
@@ -150,4 +221,4 @@ class Operations:
         return report
 
 
-__all__ = ["Operations", "ContainmentError"]
+__all__ = ["Operations", "ContainmentError", "ReviewError"]

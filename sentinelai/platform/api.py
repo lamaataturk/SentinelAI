@@ -15,6 +15,9 @@ The API reads agent messages through SharedMemory and only ever writes:
     thresholds (`rule_threshold_log`), and
   * analyst ContainmentAction messages (undo / confirm) and the SIMULATED enforcement
     tables they change (14 Dec 2026). Nothing real is ever blocked or isolated.
+  * analyst-reviewed evidence (append-only observation table), after which it runs the
+    existing Investigation, Response and Reporting agents on that network so the incident
+    is re-rated by the unchanged policy (only when no live replay is running).
 It never executes a recommendation.
 """
 from __future__ import annotations
@@ -32,6 +35,7 @@ from sentinelai.contracts.messages import DETECTORS, IDS_SOURCES
 from sentinelai.platform.config import Settings
 from sentinelai.platform.reviews import DECISIONS, MAX_ANALYST_LENGTH, MAX_COMMENT_LENGTH, ReviewError
 from sentinelai.platform.service import AssistantUnavailable, Conflict, NotFound, PlatformService
+from sentinelai.platform.review_escalation import ReviewError as EvidenceReviewError
 from sentinelai.response.containment import ContainmentError
 
 log = logging.getLogger("sentinelai.api")
@@ -92,6 +96,17 @@ class RuleResetIn(BaseModel):
     analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH)
 
 
+class EvidenceReviewIn(BaseModel):
+    alert_id: str = Field(pattern=ALERT_ID)
+    technique_id: str = Field(pattern=r"^T\d{4}(\.\d{3})?$")
+    evidence_ref: str = Field(min_length=1, max_length=300,
+                              description="The log you checked, e.g. raw_log:dns-server/queries.log#2022-01-18T13")
+    stage_evidence_ref: str | None = Field(default=None, max_length=300,
+                                           description="A second, independent log for the Kill Chain stage")
+    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Free-text label. Not authenticated.")
+    apply: bool = True
+
+
 class ContainmentDecisionIn(BaseModel):
     analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Free-text label. Not authenticated.")
     comment: str = Field(default="", max_length=MAX_COMMENT_LENGTH)
@@ -137,6 +152,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(AssistantUnavailable)
     async def _assistant_unavailable(_: Request, exc: AssistantUnavailable):
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(EvidenceReviewError)
+    async def _evidence_review_error(_: Request, exc: EvidenceReviewError):
+        return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
 
     @app.exception_handler(ContainmentError)
     async def _containment_error(_: Request, exc: ContainmentError):
@@ -437,6 +456,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/containment/{action_id}/approve", status_code=201, tags=["containment"])
     def approve_containment(body: ContainmentDecisionIn, action_id: str = Path(pattern=ACTION_ID)):
         return service.operations.decide(action_id, "approve", body.analyst, body.comment)
+
+    @app.get("/api/incidents/{incident_id}/review-options", tags=["containment"])
+    def review_options(incident_id: str = Path(pattern=INCIDENT_ID)):
+        try:
+            return service.operations.review_options(incident_id)
+        except LookupError as exc:
+            raise NotFound(str(exc)) from exc
+
+    @app.post("/api/incidents/{incident_id}/evidence", status_code=201, tags=["containment"])
+    def review_evidence(body: EvidenceReviewIn, incident_id: str = Path(pattern=INCIDENT_ID)):
+        return service.operations.review_evidence(incident_id, body.alert_id, body.technique_id, body.evidence_ref,
+                                                  body.stage_evidence_ref, body.analyst, body.apply)
 
     @app.get("/api/timing", tags=["live"])
     def timing(max_incidents: int = Query(200, ge=1, le=5000)):

@@ -100,3 +100,11 @@ def test_reset_button_restores_the_tuned_thresholds(live_api):
     assert not at.exception
     body = requests.get(f"{live_api}/api/rules", timeout=5).json()["networks"][0]
     assert body["version"] == 3 and body["thresholds"]["R-DNS-LARGE-QUERY"] == 450.0
+
+
+def test_review_form_explains_fixture_incidents_cannot_be_re_rated(live_api):
+    at = _page("containment", live_api)
+    at.selectbox(key="ct-incident").set_value("inc-0001").run()
+    assert not at.exception
+    text = _text(at)
+    assert "Raise the severity with reviewed evidence" in text and "cannot be re-investigated" in text

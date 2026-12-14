@@ -78,6 +78,9 @@ def main(argv=None) -> int:
     ap.add_argument("--max-flows", type=int, default=None)
     ap.add_argument("--no-adaptive", action="store_true", help="keep the rule thresholds fixed")
     ap.add_argument("--no-containment", action="store_true", help="Response Agent advises only (old behaviour)")
+    ap.add_argument("--external-sources", default="",
+                    help="comma-separated IPs known to be outside the network (mapper context: a confirmed scan "
+                         "from one of them can be strong T1595 with a Reconnaissance stage)")
     ap.add_argument("--asset-inventory", type=Path, default=None,
                     help='JSON {network: {"ip:<addr>" or "host:<name>": "critical" | "high" | ...}}')
     ap.add_argument("--reports", choices=("latest", "none"), default="latest")
@@ -133,7 +136,8 @@ def main(argv=None) -> int:
                              containment=None if args.no_containment else ContainmentEngine(enforcement, inventory))
     reports_dir = out / "reports"
     flow_ids = set(flows["flow_id"])
-    dispatcher = EventDispatcher(memory, InvestigationAgent(), response,
+    external = [ip for ip in args.external_sources.split(",") if ip]
+    dispatcher = EventDispatcher(memory, InvestigationAgent(external_sources=external), response,
                                  ReportingAgent(reports_dir, flow_ids=flow_ids), timing=timing,
                                  reports=args.reports, report_interval_s=args.report_interval)
     replayer = FlowReplayer(flows, speed=args.speed, start=args.start, end=args.end, max_flows=args.max_flows)

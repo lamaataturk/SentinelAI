@@ -25,6 +25,10 @@ written as soon as the interval has passed, and every waiting one is written at 
 
 Failures are logged, listed in ``errors`` and retried on the next wake-up (at most
 ``max_attempts`` times), so one bad message never stops the stream.
+
+Analyst-reviewed evidence (sentinelai/platform/review_escalation.py) recorded while the replay
+runs is picked up on the next wake-up (at most 0.5 s): the network is re-investigated, and the
+new incident version flows through Response, containment and Reporting like any other.
 """
 from __future__ import annotations
 
@@ -65,6 +69,7 @@ class EventDispatcher:
         self._handled_requests: set[str] = set()
         self._last_report: dict[str, float] = {}
         self.cursor = 0
+        self._reviews_seen = None          # analyst-reviewed observations already investigated
         self.retry: dict[str, tuple[dict, int]] = {}
         self.counts = {t: 0 for t in ROUTE_ORDER} | {"reports_written": 0, "reports_superseded": 0,
                                                     "wakeups": 0, "given_up": 0}
@@ -154,10 +159,43 @@ class EventDispatcher:
                         self.retry.pop(message["message_id"], None)
                         self.counts["given_up"] += 1
 
+    # ------------------------------------------------------------------ reviewed evidence
+    def mark_reviews_seen(self) -> None:
+        from sentinelai.platform.review_escalation import observation_keys
+        self._reviews_seen = observation_keys(self.memory)
+
+    def _new_reviews(self) -> None:
+        """Re-investigate a network as soon as an analyst records reviewed evidence for it."""
+        if self.investigation_agent is None or not hasattr(self.investigation_agent, "investigate_network"):
+            return
+        from sentinelai.platform.review_escalation import observation_keys
+        keys = observation_keys(self.memory)
+        if self._reviews_seen is None:          # first look: what is there now is already part of the run
+            self._reviews_seen = keys
+            return
+        new = keys - self._reviews_seen
+        if not new:
+            return
+        networks = set()
+        for _kind, alert_id, *_ in new:
+            alert = self.memory.get(alert_id)
+            if alert is not None and alert.get("network"):
+                networks.add(alert["network"])
+        for network in sorted(networks):
+            try:
+                self.investigation_agent.investigate_network(network, self.memory)
+                self.counts["reviews_applied"] = self.counts.get("reviews_applied", 0) + 1
+            except Exception as error:  # noqa: BLE001
+                log.exception("re-investigation of %s after reviewed evidence failed", network)
+                self.errors.append({"message_id": None, "message_type": "review", "attempt": 1,
+                                    "error": f"{type(error).__name__}: {error}"})
+        self._reviews_seen = keys
+
     def drain(self) -> int:
         """Route everything new (and pending retries) until nothing new arrives. Returns how many."""
         handled = 0
         started = time.perf_counter()
+        self._new_reviews()
         while True:
             new = self.memory.read_since(self.cursor)
             if new:
