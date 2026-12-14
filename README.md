@@ -322,3 +322,20 @@ sentinelai/dashboard/     Lama    (Streamlit dashboard)
 fixtures/                 invented example data (see fixtures/README.md)
 docs/                     contracts, specs, runbooks
 ```
+
+## Agent intelligence upgrade (13 Dec 2026, opt-in)
+
+Measured in `docs/research/agent_intelligence_upgrade.md`; published results and default behaviour are unchanged.
+
+* **Detection:** `--decision-policy contextual` adds a calibrated second stage that sees the RF score, the rule decisions and past-only host / DNS context (`sentinelai/detection/context.py`). Each alert explains its score.
+* **Investigation:** incident triage (`sentinelai/investigation/triage.py`) estimates each incident's attack share from calibrated alert probabilities, with a bootstrap interval, and sets a P1-P3 queue priority.
+* **Response:** advisory triage block plus a code-enforced action allow-list (advice only; severity untouched).
+* **Reporting:** the triage section separates observed facts, model estimates and hypotheses.
+* **Audit:** hash-chained message log (`SharedMemory.verify_chain()`, `GET /api/audit`).
+* **Risk (separate from severity):** `--risk` adds evidence confidence, potential impact and the missing telemetry to each Assessment (`sentinelai/response/risk.py`). Lack of telemetry reads as "insufficient evidence", never as low risk. A second sensor (AIT-ADS host/network IDS alerts, `scripts/ingest_ait_ads.py`) is studied in `docs/research/severity_and_telemetry.md`. To see it in the dashboard: `python scripts/run_two_sensor_pipeline.py --netflow-runs outputs/final_live --ads data/processed/ads --labels data/raw/ait/ads/labels.csv --risk --platform-layout --out outputs/two_sensor_live`, then `python scripts/run_platform.py --network wardbeck --runs outputs/two_sensor_live`.
+
+```
+python scripts/run_live_pipeline.py --features data/processed/features_fox.csv.gz --model <RF bundle> \
+    --decision-policy contextual --context-model outputs/research_context/context_model.joblib --triage
+```
+

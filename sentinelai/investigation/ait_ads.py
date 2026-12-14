@@ -130,7 +130,20 @@ def load_phases(ait_repo: str | Path, *, allow_code_execution: bool = False) -> 
 
 # ------------------------------------------------------------------ raw JSON (Zenodo)
 def _wazuh_time(j: dict) -> float | None:
-    """Timestamp of the original event, following the authors' analyze.py."""
+    """Timestamp of the original event (UTC epoch seconds).
+
+    ``@timestamp`` is the event time in UTC on every record of the published files
+    (checked 13 Dec 2026 on all eight scenarios: it equals the timestamp written in the
+    log line, e.g. Apache "[24/Jan/2022:03:57:01 +0000]"). The fallbacks below, from the
+    authors' analyze.py, missed 19% of the russellmitchell alerts: Apache access and audit
+    logs carry their time only inside full_log.
+    """
+    at = j.get("@timestamp")
+    if isinstance(at, str):
+        try:
+            return datetime.strptime(at.replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S.%f%z").timestamp()
+        except ValueError:
+            pass
     data, pre = j.get("data") or {}, j.get("predecoder") or {}
     try:
         if "timestamp" in data:
@@ -200,5 +213,56 @@ def to_alert_messages(alerts: pd.DataFrame) -> list[dict]:
             "protocol": val(r.protocol), "rf_score": None, "rule_hits": [],
             "ids_source": r.ids_source, "signature": val(r.signature),
             "user": None, "hostname": val(r.host), "summary": f"{r.short}: {r.signature}",
+        })
+    return out
+
+
+# ------------------------------------------------------------------ normalised raw table -> messages
+def raw_table_to_alert_messages(table: pd.DataFrame, network: str) -> list[dict]:
+    """AIT-ADS rows (one per raw alert, as written by scripts/ingest_ait_ads.py) -> Alert messages.
+
+    Signatures keep the IDS's own wording with the prefixes knowledge.OBSERVATION_RULES uses
+    ("Wazuh: …", "Suricata: Alert - …", "AMiner: …"). Hostnames and user names come from the
+    monitored logs and are attacker-influenceable: they are kept as data only. Every message
+    cites its raw record as raw_log:<network>/ads/<source>/<line>. No label is read.
+    """
+    def clean(v):
+        return None if v is None or (isinstance(v, float) and v != v) or v is pd.NA else v
+
+    def ip(v):
+        v = clean(v)
+        if not v:
+            return None
+        try:
+            import ipaddress
+            return str(ipaddress.ip_address(str(v)))
+        except ValueError:
+            return None
+
+    out = []
+    for r in table.itertuples(index=False):
+        if r.ids_source == "suricata":
+            signature = r.signature if str(r.signature).startswith("Suricata: ") else f"Suricata: Alert - {r.signature}"
+        elif r.ids_source == "wazuh":
+            signature = f"Wazuh: {r.signature}"
+        else:
+            signature = r.signature if str(r.signature).startswith("AMiner") else f"AMiner: {r.signature}"
+        src, dst, host = ip(r.src_ip), ip(r.dst_ip), ip(r.host_ip)
+        if host is None and (src is None or dst is None):
+            continue                                   # contract: ids alerts need host_ip or both endpoints
+        ts = pd.Timestamp(float(r.ts), unit="s", tz="UTC").strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        proto = clean(r.protocol)
+        out.append({
+            "message_id": f"alert-{network}-ads-{r.ids_source}-{int(r.raw_line):08d}", "message_type": "Alert",
+            "schema_version": "1.0", "created_at": ts, "producer": "ait_ids_loader",
+            "evidence_refs": [f"raw_log:{network}/ads/{r.ids_source}/{int(r.raw_line)}"],
+            "network": network, "detector": "ids", "first_seen": ts, "last_seen": ts,
+            "host_ip": host, "src_ip": src, "dst_ip": dst,
+            "src_port": None if pd.isna(r.src_port) else int(r.src_port),
+            "dst_port": None if pd.isna(r.dst_port) else int(r.dst_port),
+            "protocol": {"TCP": 6, "UDP": 17}.get(str(proto).upper()) if proto else None,
+            "rf_score": None, "rule_hits": [], "ids_source": r.ids_source, "signature": signature,
+            "user": clean(getattr(r, "user", None)), "hostname": clean(r.hostname),
+            "summary": f"{r.ids_source} level {int(r.level)}: {signature}",
         })
     return out

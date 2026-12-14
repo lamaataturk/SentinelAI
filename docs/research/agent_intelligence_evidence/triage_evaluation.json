@@ -1,0 +1,88 @@
+{
+  "contextual": {
+    "incidents": 292,
+    "with_attack": 13,
+    "benign_only": 279,
+    "roc_auc[triage_expected_share]": 0.896,
+    "pr_auc[triage_expected_share]": 0.669,
+    "roc_auc[workflow_uncertainty_medium]": 0.891,
+    "pr_auc[workflow_uncertainty_medium]": 0.328,
+    "roc_auc[mean_rf_score]": 0.948,
+    "pr_auc[mean_rf_score]": 0.306,
+    "roc_auc[alert_count]": 0.873,
+    "pr_auc[alert_count]": 0.757,
+    "triage_share_mae": 0.364,
+    "triage_share_mae_alert_weighted": 0.144,
+    "queue": {
+      "P1": {
+        "incidents": 15,
+        "with_attack": 9,
+        "attack_alerts": 309141,
+        "alerts": 386162
+      },
+      "P2": {
+        "incidents": 277,
+        "with_attack": 4,
+        "attack_alerts": 29273,
+        "alerts": 59650
+      }
+    },
+    "attack_alerts_total": 338414,
+    "workflow_uncertainty_queue": {
+      "high": {
+        "incidents": 263,
+        "with_attack": 2
+      },
+      "medium": {
+        "incidents": 29,
+        "with_attack": 11
+      }
+    }
+  },
+  "or": {
+    "incidents": 133,
+    "with_attack": 12,
+    "benign_only": 121,
+    "roc_auc[triage_expected_share]": 0.917,
+    "pr_auc[triage_expected_share]": 0.886,
+    "roc_auc[workflow_uncertainty_medium]": 0.95,
+    "pr_auc[workflow_uncertainty_medium]": 0.783,
+    "roc_auc[mean_rf_score]": 0.992,
+    "pr_auc[mean_rf_score]": 0.942,
+    "roc_auc[alert_count]": 0.852,
+    "pr_auc[alert_count]": 0.792,
+    "triage_share_mae": 0.278,
+    "triage_share_mae_alert_weighted": 0.301,
+    "queue": {
+      "P1": {
+        "incidents": 10,
+        "with_attack": 9,
+        "attack_alerts": 229206,
+        "alerts": 341975
+      },
+      "P2": {
+        "incidents": 117,
+        "with_attack": 2,
+        "attack_alerts": 89226,
+        "alerts": 217440
+      },
+      "P3": {
+        "incidents": 6,
+        "with_attack": 1,
+        "attack_alerts": 1,
+        "alerts": 6
+      }
+    },
+    "attack_alerts_total": 318433,
+    "workflow_uncertainty_queue": {
+      "high": {
+        "incidents": 120,
+        "with_attack": 1
+      },
+      "medium": {
+        "incidents": 13,
+        "with_attack": 11
+      }
+    }
+  }
+}

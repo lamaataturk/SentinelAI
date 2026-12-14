@@ -1,0 +1,281 @@
+approach,attack_step,flows,recall
+RF-only,check_cpuinfo,2,1.0
+RF-only,check_date,4,1.0
+RF-only,check_df,5,0.4
+RF-only,check_id,4,0.5
+RF-only,check_last,7,0.2857142857142857
+RF-only,check_meminfo,2,1.0
+RF-only,check_netstat_l,2,1.0
+RF-only,check_netstat_nat,2,1.0
+RF-only,check_netstat_t,4,1.0
+RF-only,check_network_config,4,1.0
+RF-only,check_ps_a,4,1.0
+RF-only,check_pwd,5,0.4
+RF-only,check_release,8,1.0
+RF-only,check_uname_a,2,1.0
+RF-only,check_uname_r,2,1.0
+RF-only,check_uptime,5,0.4
+RF-only,check_user_id,12,1.0
+RF-only,check_who,4,0.5
+RF-only,check_whoami,4,0.5
+RF-only,check_wp_config,11,0.36363636363636365
+RF-only,clear,4,0.5
+RF-only,data exfiltration,93597,0.9952989946258961
+RF-only,dirb_scan,38401,0.3482461394234525
+RF-only,dns_brute_force_start,7622,0.9993440041983731
+RF-only,dump_wp_users,11,0.36363636363636365
+RF-only,host_discover_dmz,2479,0.9003630496167809
+RF-only,host_discover_local,182404,0.9999068002894673
+RF-only,list_home,2,1.0
+RF-only,list_l,2,1.0
+RF-only,list_web_dir,15,0.26666666666666666
+RF-only,list_www,4,0.5
+RF-only,online_cracking,2210,0.028054298642533938
+RF-only,read_group,6,0.6666666666666666
+RF-only,read_passwd,4,0.5
+RF-only,read_profile,4,1.0
+RF-only,read_resolv,4,1.0
+RF-only,service_scan,38182,0.9995809543764077
+RF-only,upload_rce_shell,21,0.2857142857142857
+RF-only,vpn_connect,16,0.0
+RF-only,wpscan,729,0.44718792866941015
+Rules-only,check_cpuinfo,2,1.0
+Rules-only,check_date,4,0.5
+Rules-only,check_df,5,0.4
+Rules-only,check_id,4,1.0
+Rules-only,check_last,7,0.5714285714285714
+Rules-only,check_meminfo,2,1.0
+Rules-only,check_netstat_l,2,1.0
+Rules-only,check_netstat_nat,2,1.0
+Rules-only,check_netstat_t,4,0.5
+Rules-only,check_network_config,4,0.5
+Rules-only,check_ps_a,4,0.5
+Rules-only,check_pwd,5,0.4
+Rules-only,check_release,8,0.75
+Rules-only,check_uname_a,2,1.0
+Rules-only,check_uname_r,2,1.0
+Rules-only,check_uptime,5,0.4
+Rules-only,check_user_id,12,0.8333333333333334
+Rules-only,check_who,4,0.5
+Rules-only,check_whoami,4,1.0
+Rules-only,check_wp_config,11,0.5454545454545454
+Rules-only,clear,4,1.0
+Rules-only,data exfiltration,93597,0.7442973599581183
+Rules-only,dirb_scan,38401,0.28358636493841305
+Rules-only,dns_brute_force_start,7622,0.9930464445027551
+Rules-only,dump_wp_users,11,0.5454545454545454
+Rules-only,host_discover_dmz,2479,0.90883420734167
+Rules-only,host_discover_local,182404,0.8737472862437228
+Rules-only,list_home,2,1.0
+Rules-only,list_l,2,1.0
+Rules-only,list_web_dir,15,0.4
+Rules-only,list_www,4,0.5
+Rules-only,online_cracking,2210,0.17466063348416289
+Rules-only,read_group,6,0.6666666666666666
+Rules-only,read_passwd,4,0.0
+Rules-only,read_profile,4,0.5
+Rules-only,read_resolv,4,0.5
+Rules-only,service_scan,38182,0.9960452569273479
+Rules-only,upload_rce_shell,21,0.6666666666666666
+Rules-only,vpn_connect,16,0.625
+Rules-only,wpscan,729,0.43621399176954734
+Hybrid OR (deployed alert policy),check_cpuinfo,2,1.0
+Hybrid OR (deployed alert policy),check_date,4,1.0
+Hybrid OR (deployed alert policy),check_df,5,0.4
+Hybrid OR (deployed alert policy),check_id,4,1.0
+Hybrid OR (deployed alert policy),check_last,7,0.5714285714285714
+Hybrid OR (deployed alert policy),check_meminfo,2,1.0
+Hybrid OR (deployed alert policy),check_netstat_l,2,1.0
+Hybrid OR (deployed alert policy),check_netstat_nat,2,1.0
+Hybrid OR (deployed alert policy),check_netstat_t,4,1.0
+Hybrid OR (deployed alert policy),check_network_config,4,1.0
+Hybrid OR (deployed alert policy),check_ps_a,4,1.0
+Hybrid OR (deployed alert policy),check_pwd,5,0.4
+Hybrid OR (deployed alert policy),check_release,8,1.0
+Hybrid OR (deployed alert policy),check_uname_a,2,1.0
+Hybrid OR (deployed alert policy),check_uname_r,2,1.0
+Hybrid OR (deployed alert policy),check_uptime,5,0.4
+Hybrid OR (deployed alert policy),check_user_id,12,1.0
+Hybrid OR (deployed alert policy),check_who,4,0.5
+Hybrid OR (deployed alert policy),check_whoami,4,1.0
+Hybrid OR (deployed alert policy),check_wp_config,11,0.7272727272727273
+Hybrid OR (deployed alert policy),clear,4,1.0
+Hybrid OR (deployed alert policy),data exfiltration,93597,0.9961964592882251
+Hybrid OR (deployed alert policy),dirb_scan,38401,0.43959792713731416
+Hybrid OR (deployed alert policy),dns_brute_force_start,7622,0.9993440041983731
+Hybrid OR (deployed alert policy),dump_wp_users,11,0.7272727272727273
+Hybrid OR (deployed alert policy),host_discover_dmz,2479,0.9334409035901573
+Hybrid OR (deployed alert policy),host_discover_local,182404,0.9999945176640863
+Hybrid OR (deployed alert policy),list_home,2,1.0
+Hybrid OR (deployed alert policy),list_l,2,1.0
+Hybrid OR (deployed alert policy),list_web_dir,15,0.5333333333333333
+Hybrid OR (deployed alert policy),list_www,4,0.5
+Hybrid OR (deployed alert policy),online_cracking,2210,0.18009049773755656
+Hybrid OR (deployed alert policy),read_group,6,1.0
+Hybrid OR (deployed alert policy),read_passwd,4,0.5
+Hybrid OR (deployed alert policy),read_profile,4,1.0
+Hybrid OR (deployed alert policy),read_resolv,4,1.0
+Hybrid OR (deployed alert policy),service_scan,38182,0.9995809543764077
+Hybrid OR (deployed alert policy),upload_rce_shell,21,0.8571428571428571
+Hybrid OR (deployed alert policy),vpn_connect,16,0.625
+Hybrid OR (deployed alert policy),wpscan,729,0.6474622770919067
+Hybrid AND,check_cpuinfo,2,1.0
+Hybrid AND,check_date,4,0.5
+Hybrid AND,check_df,5,0.4
+Hybrid AND,check_id,4,0.5
+Hybrid AND,check_last,7,0.2857142857142857
+Hybrid AND,check_meminfo,2,1.0
+Hybrid AND,check_netstat_l,2,1.0
+Hybrid AND,check_netstat_nat,2,1.0
+Hybrid AND,check_netstat_t,4,0.5
+Hybrid AND,check_network_config,4,0.5
+Hybrid AND,check_ps_a,4,0.5
+Hybrid AND,check_pwd,5,0.4
+Hybrid AND,check_release,8,0.75
+Hybrid AND,check_uname_a,2,1.0
+Hybrid AND,check_uname_r,2,1.0
+Hybrid AND,check_uptime,5,0.4
+Hybrid AND,check_user_id,12,0.8333333333333334
+Hybrid AND,check_who,4,0.5
+Hybrid AND,check_whoami,4,0.5
+Hybrid AND,check_wp_config,11,0.18181818181818182
+Hybrid AND,clear,4,0.5
+Hybrid AND,data exfiltration,93597,0.7433998952957894
+Hybrid AND,dirb_scan,38401,0.19223457722455145
+Hybrid AND,dns_brute_force_start,7622,0.9930464445027551
+Hybrid AND,dump_wp_users,11,0.18181818181818182
+Hybrid AND,host_discover_dmz,2479,0.8757563533682937
+Hybrid AND,host_discover_local,182404,0.8736595688691038
+Hybrid AND,list_home,2,1.0
+Hybrid AND,list_l,2,1.0
+Hybrid AND,list_web_dir,15,0.13333333333333333
+Hybrid AND,list_www,4,0.5
+Hybrid AND,online_cracking,2210,0.02262443438914027
+Hybrid AND,read_group,6,0.3333333333333333
+Hybrid AND,read_passwd,4,0.0
+Hybrid AND,read_profile,4,0.5
+Hybrid AND,read_resolv,4,0.5
+Hybrid AND,service_scan,38182,0.9960452569273479
+Hybrid AND,upload_rce_shell,21,0.09523809523809523
+Hybrid AND,vpn_connect,16,0.0
+Hybrid AND,wpscan,729,0.23593964334705075
+context[stage_one],check_cpuinfo,2,1.0
+context[stage_one],check_date,4,1.0
+context[stage_one],check_df,5,1.0
+context[stage_one],check_id,4,1.0
+context[stage_one],check_last,7,1.0
+context[stage_one],check_meminfo,2,1.0
+context[stage_one],check_netstat_l,2,1.0
+context[stage_one],check_netstat_nat,2,1.0
+context[stage_one],check_netstat_t,4,1.0
+context[stage_one],check_network_config,4,1.0
+context[stage_one],check_ps_a,4,1.0
+context[stage_one],check_pwd,5,1.0
+context[stage_one],check_release,8,1.0
+context[stage_one],check_uname_a,2,1.0
+context[stage_one],check_uname_r,2,1.0
+context[stage_one],check_uptime,5,1.0
+context[stage_one],check_user_id,12,1.0
+context[stage_one],check_who,4,1.0
+context[stage_one],check_whoami,4,1.0
+context[stage_one],check_wp_config,11,1.0
+context[stage_one],clear,4,1.0
+context[stage_one],data exfiltration,93597,0.9999786317937541
+context[stage_one],dirb_scan,38401,0.9765631103356683
+context[stage_one],dns_brute_force_start,7622,1.0
+context[stage_one],dump_wp_users,11,1.0
+context[stage_one],host_discover_dmz,2479,0.9148850342880194
+context[stage_one],host_discover_local,182404,0.9999945176640863
+context[stage_one],list_home,2,1.0
+context[stage_one],list_l,2,1.0
+context[stage_one],list_web_dir,15,1.0
+context[stage_one],list_www,4,1.0
+context[stage_one],online_cracking,2210,0.21221719457013574
+context[stage_one],read_group,6,1.0
+context[stage_one],read_passwd,4,1.0
+context[stage_one],read_profile,4,1.0
+context[stage_one],read_resolv,4,1.0
+context[stage_one],service_scan,38182,0.9998952385941019
+context[stage_one],upload_rce_shell,21,1.0
+context[stage_one],vpn_connect,16,0.25
+context[stage_one],wpscan,729,0.7969821673525377
+context[host_context],check_cpuinfo,2,1.0
+context[host_context],check_date,4,1.0
+context[host_context],check_df,5,1.0
+context[host_context],check_id,4,1.0
+context[host_context],check_last,7,1.0
+context[host_context],check_meminfo,2,1.0
+context[host_context],check_netstat_l,2,1.0
+context[host_context],check_netstat_nat,2,1.0
+context[host_context],check_netstat_t,4,1.0
+context[host_context],check_network_config,4,1.0
+context[host_context],check_ps_a,4,1.0
+context[host_context],check_pwd,5,1.0
+context[host_context],check_release,8,1.0
+context[host_context],check_uname_a,2,1.0
+context[host_context],check_uname_r,2,1.0
+context[host_context],check_uptime,5,1.0
+context[host_context],check_user_id,12,1.0
+context[host_context],check_who,4,1.0
+context[host_context],check_whoami,4,1.0
+context[host_context],check_wp_config,11,1.0
+context[host_context],clear,4,1.0
+context[host_context],data exfiltration,93597,0.08396636644336891
+context[host_context],dirb_scan,38401,0.9485950886695659
+context[host_context],dns_brute_force_start,7622,0.9944896352663343
+context[host_context],dump_wp_users,11,1.0
+context[host_context],host_discover_dmz,2479,0.9100443727309399
+context[host_context],host_discover_local,182404,0.9999232472972084
+context[host_context],list_home,2,1.0
+context[host_context],list_l,2,1.0
+context[host_context],list_web_dir,15,1.0
+context[host_context],list_www,4,1.0
+context[host_context],online_cracking,2210,0.1253393665158371
+context[host_context],read_group,6,1.0
+context[host_context],read_passwd,4,1.0
+context[host_context],read_profile,4,1.0
+context[host_context],read_resolv,4,1.0
+context[host_context],service_scan,38182,0.9972500130951757
+context[host_context],upload_rce_shell,21,0.6190476190476191
+context[host_context],vpn_connect,16,0.25
+context[host_context],wpscan,729,0.7585733882030178
+context[full],check_cpuinfo,2,1.0
+context[full],check_date,4,1.0
+context[full],check_df,5,1.0
+context[full],check_id,4,1.0
+context[full],check_last,7,1.0
+context[full],check_meminfo,2,1.0
+context[full],check_netstat_l,2,1.0
+context[full],check_netstat_nat,2,1.0
+context[full],check_netstat_t,4,1.0
+context[full],check_network_config,4,1.0
+context[full],check_ps_a,4,1.0
+context[full],check_pwd,5,1.0
+context[full],check_release,8,1.0
+context[full],check_uname_a,2,1.0
+context[full],check_uname_r,2,1.0
+context[full],check_uptime,5,1.0
+context[full],check_user_id,12,1.0
+context[full],check_who,4,1.0
+context[full],check_whoami,4,1.0
+context[full],check_wp_config,11,1.0
+context[full],clear,4,1.0
+context[full],data exfiltration,93597,0.8453689755013516
+context[full],dirb_scan,38401,0.9738548475300123
+context[full],dns_brute_force_start,7622,0.9994752033586985
+context[full],dump_wp_users,11,1.0
+context[full],host_discover_dmz,2479,0.9201290843081887
+context[full],host_discover_local,182404,0.9999287296331221
+context[full],list_home,2,1.0
+context[full],list_l,2,1.0
+context[full],list_web_dir,15,1.0
+context[full],list_www,4,1.0
+context[full],online_cracking,2210,0.4751131221719457
+context[full],read_group,6,1.0
+context[full],read_passwd,4,1.0
+context[full],read_profile,4,1.0
+context[full],read_resolv,4,1.0
+context[full],service_scan,38182,0.999947619297051
+context[full],upload_rce_shell,21,1.0
+context[full],vpn_connect,16,0.25
+context[full],wpscan,729,0.7969821673525377

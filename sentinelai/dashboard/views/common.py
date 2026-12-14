@@ -33,9 +33,14 @@ def system() -> dict:
 def incident_picker(incidents: list[dict], key: str = "incident_id", label: str = "Incident") -> str | None:
     if not incidents:
         return None
+    # Runs with triage: order the queue by triage priority (P1 first), keeping the API's
+    # severity order inside each priority. Runs without triage keep the API order.
+    if any(i.get("triage_priority") for i in incidents):
+        incidents = sorted(incidents, key=lambda i: i.get("triage_priority") or 2)
     ids = [i["incident_id"] for i in incidents]
     labels = {i["incident_id"]: f"{i['incident_id']} · {i['severity'] or 'Unassessed'} · "
-                                f"{i['alert_count']} alert(s) · v{i['version']}" for i in incidents}
+                                + (f"P{i['triage_priority']} · " if i.get("triage_priority") else "")
+                                + f"{i['alert_count']} alert(s) · v{i['version']}" for i in incidents}
     if st.session_state.get(key) not in ids:
         st.session_state[key] = ids[0]
     return st.selectbox(label, ids, key=key, format_func=labels.get)

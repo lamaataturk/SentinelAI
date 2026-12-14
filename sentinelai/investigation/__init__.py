@@ -11,7 +11,8 @@ from .correlation import CorrelationConfig, investigate
 from .incident_updates import alert_message, incident_updates
 from .knowledge import MAPPER_AVAILABLE, OBSERVATION_RULES
 from .live import InvestigationAgent, alerts_frame
+from .triage import IncidentTriage
 
-__all__ = ["ATTACK_PHASES", "SCENARIOS", "CorrelationConfig", "InvestigationAgent", "MAPPER_AVAILABLE",
+__all__ = ["ATTACK_PHASES", "SCENARIOS", "CorrelationConfig", "IncidentTriage", "InvestigationAgent", "MAPPER_AVAILABLE",
            "OBSERVATION_RULES", "alert_message", "alerts_frame", "incident_updates", "investigate",
            "load_alert_csv", "read_table", "save_table", "to_alert_messages"]

@@ -58,6 +58,10 @@ class Conflict(ValueError):
     pass
 
 
+class AssistantUnavailable(RuntimeError):
+    """The optional RAG dependencies are not installed."""
+
+
 def _parse_ts(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
@@ -79,10 +83,12 @@ def alert_kind(alert: dict) -> str:
     A rule describes the source host's last 5 minutes (a scan, heavy DNS), so a rule alert is
     named by its rules alone. An alert from the Random Forest only is named by the service
     the flow went to; uncommon ports are grouped as "other port"."""
-    if alert["detector"] in ("rf", "rules", "hybrid"):
+    if alert["detector"] in ("rf", "rules", "hybrid", "context"):
         if alert["rule_hits"]:
             return " + ".join(RULE_NAMES.get(r, r) for r in alert["rule_hits"])
         port = alert.get("dst_port")
+        if alert["detector"] == "context":
+            return "Host context → " + (SERVICES.get(port, "other port") if port is not None else "flow")
         return "Random Forest → " + (SERVICES.get(port, "other port") if port is not None else "flow")
     return alert.get("signature") or alert.get("summary") or alert["detector"]
 
@@ -199,6 +205,58 @@ class PlatformService:
             "is_current": latest_version is not None and assessment["incident_version"] == latest_version,
             "latest_incident_version": latest_version,
         }
+
+    # ------------------------------------------------------------ assistant (RAG)
+    def _assistant(self):
+        """The analyst assistant for this database state (rebuilt when a message is added).
+
+        Optional dependencies (requirements-rag.txt); without them the endpoint reports why.
+        The vector index lives under data/platform/assistant_index, never inside a run folder.
+        """
+        key = message_count(self.settings.db_path)
+        cached = getattr(self, "_assistant_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            from sentinelai.assistant import build_assistant
+        except ImportError as exc:
+            raise AssistantUnavailable(f"Install the assistant's dependencies (pip install -r requirements-rag.txt): {exc}")
+        db_tag = hashlib.sha256(str(Path(self.settings.db_path).resolve()).encode()).hexdigest()[:12]
+        import os
+        base = Path(os.environ.get("SENTINELAI_ASSISTANT_INDEX") or ROOT / "data" / "platform" / "assistant_index")
+        index_dir = base / db_tag
+        findings, _ = self._findings_state
+        assistant = build_assistant(self.memory.read(), findings=findings, index_dir=index_dir,
+                                    trace_path=index_dir / "trace.jsonl")
+        self._assistant_cache = (key, assistant)
+        return assistant
+
+    def assistant_status(self) -> dict:
+        try:
+            import langchain_chroma  # noqa: F401
+            import networkx  # noqa: F401
+            installed = True
+        except ImportError:
+            installed = False
+        import os
+        return {"installed": installed, "llm_configured": bool(os.environ.get("GROQ_API_KEY")),
+                "model": os.environ.get("SENTINELAI_ASSISTANT_MODEL", "openai/gpt-oss-120b"),
+                "langsmith": os.environ.get("SENTINELAI_LANGSMITH") == "1" and bool(os.environ.get("LANGSMITH_API_KEY")),
+                "index_built": getattr(self, "_assistant_cache", None) is not None,
+                "retrieval": self._assistant_cache[1].retriever.status if getattr(self, "_assistant_cache", None) else None,
+                "note": "Answers are advisory, cite stored evidence and are checked in code; the assistant "
+                        "cannot change incidents, severities or reviews."}
+
+    def ask_assistant(self, incident_id: str, question: str) -> dict:
+        incident, _ = self._incident(incident_id)          # 404 for an unknown incident
+        if incident["status"] != "open":
+            raise Conflict(f"incident {incident_id} is closed; ask about the incident that absorbed it")
+        return self._assistant().ask(question, incident_id)
+
+    # ------------------------------------------------------------ audit
+    def audit_chain(self) -> dict:
+        """Recompute the message log's hash chain (read-only; legacy runs report no_chain)."""
+        return self.memory.verify_chain()
 
     # ------------------------------------------------------------ system
     def system_status(self) -> dict:
@@ -425,6 +483,11 @@ class PlatformService:
                 "assessment_id": current["message_id"] if current else None,
                 "outdated_assessments": [a["message_id"] for a in related if a["incident_version"] != latest["version"]],
                 "review_summary": self.reviews.summary(current) if current else None,
+                # Advisory triage of the current assessment (absent in runs made without it).
+                "triage_priority": (current.get("triage") or {}).get("priority") if current else None,
+                "triage_assessment": (current.get("triage") or {}).get("assessment") if current else None,
+                "expected_attack_share": ((current.get("triage") or {}).get("expected_attack_share") or {}).get("estimate")
+                if current else None,
             })
         order = {s: i for i, s in enumerate(reversed(SEVERITIES))}
         items.sort(key=lambda i: (order.get(i["severity"], len(order)), i["start_time"]), reverse=False)
@@ -821,6 +884,7 @@ class PlatformService:
                 "host_ip": alert["host_ip"],
                 "hostname": alert["hostname"],
                 "rf_score": alert["rf_score"],
+                "context_score": (alert.get("context") or {}).get("score"),
                 "rule_hits": alert["rule_hits"],
                 "links": links.get(alert["message_id"], []),
             })

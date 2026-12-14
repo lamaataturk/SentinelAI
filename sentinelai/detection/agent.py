@@ -10,6 +10,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from sentinelai.detection.context import context_features, load_context_model
 from sentinelai.detection.rules import RULE_COLUMNS, apply_rules, rule_thresholds
 from sentinelai.contracts.messages import validate_message
 from sentinelai.platform.shared_memory import SharedMemory
@@ -94,6 +95,7 @@ class DetectionAgent:
         memory,
         decision_policy="or",
         threshold_override=None,
+        context_model_path=None,
     ):
         self.bundle = load_model_bundle(model_path)
 
@@ -103,8 +105,27 @@ class DetectionAgent:
             else SharedMemory(str(memory))
         )
 
-        if decision_policy not in {"or", "and"}:
-            raise ValueError("decision_policy must be 'or' or 'and'")
+        if decision_policy not in {"or", "and", "contextual"}:
+            raise ValueError("decision_policy must be 'or', 'and' or 'contextual'")
+
+        # "contextual" (opt-in, research result in docs/research/agent_intelligence_upgrade.md):
+        # alert when the calibrated second-stage score, which adds past-only host and
+        # DNS context to the RF score and rule decisions, reaches its validation threshold.
+        # "or" stays the default; published results were produced with it.
+        self.context_model = None
+        if decision_policy == "contextual":
+            if context_model_path is None:
+                raise ValueError("decision_policy 'contextual' needs context_model_path")
+            self.context_model = load_context_model(context_model_path)
+            if abs(self.context_model.rf_threshold - float(self.bundle["threshold"])) > 1e-9:
+                raise ValueError(
+                    "The context model was trained with RF threshold "
+                    f"{self.context_model.rf_threshold}, the RF bundle uses {self.bundle['threshold']}."
+                )
+            if threshold_override is not None:
+                raise ValueError("threshold_override does not apply to the contextual policy")
+        elif context_model_path is not None:
+            raise ValueError("context_model_path is only used with decision_policy='contextual'")
 
         self.decision_policy = decision_policy
 
@@ -174,13 +195,35 @@ class DetectionAgent:
         all_hits = apply_rules(frame, self.bundle.get("rule_thresholds"))
         rf_flags = probabilities >= self.threshold
         rule_flags = np.array([bool(h) for h in all_hits], dtype=bool)
-        flagged_rows = (
-            np.logical_or(rf_flags, rule_flags)
-            if self.decision_policy == "or"
-            else np.logical_and(rf_flags, rule_flags)
-        )
+        context_scores = None
+        if self.decision_policy == "contextual":
+            features = context_features(
+                frame.drop(columns=[c for c in ("label", "label_raw") if c in frame.columns]),
+                probabilities,
+                rf_threshold=self.threshold,
+                rule_thresholds=self.bundle.get("rule_thresholds"),
+            )
+            context_scores = self.context_model.probability(features)
+            flagged_rows = context_scores >= self.context_model.threshold
+        else:
+            flagged_rows = (
+                np.logical_or(rf_flags, rule_flags)
+                if self.decision_policy == "or"
+                else np.logical_and(rf_flags, rule_flags)
+            )
 
         positions = np.flatnonzero(flagged_rows)
+        context_blocks = {}
+        if context_scores is not None and len(positions):
+            reasons = self.context_model.explain_batch(features.iloc[positions])
+            model_name = f"{self.context_model.version}:{self.context_model.fingerprint()}"
+            for position, factors in zip(positions, reasons):
+                context_blocks[int(position)] = {
+                    "score": round(float(context_scores[position]), 6),
+                    "threshold": float(self.context_model.threshold),
+                    "model": model_name,
+                    "factors": factors,
+                }
         # Rows and timestamps of the flagged flows, converted once (not per row).
         rows = frame.iloc[positions].to_dict("records")
         first_seen_all = _utc_timestamps(frame["start_time"].iloc[positions])
@@ -204,8 +247,12 @@ class DetectionAgent:
                 detector = "hybrid"
             elif rf_flag:
                 detector = "rf"
-            else:
+            elif rule_flag:
                 detector = "rules"
+            else:
+                # Contextual policy only: neither stage-one detector fired; host and
+                # DNS context raised the score (the reasons are in "context").
+                detector = "context"
 
             raw_id = str(row["flow_id"])
             # 64 bits of the flow ID's hash: two flows sharing an ID would
@@ -261,9 +308,15 @@ class DetectionAgent:
                 "hostname": None,
                 "summary": (
                     f"{detector} detection for flow {raw_id}; "
-                    f"rules={hits}; RF score={float(score):.4f}."
+                    f"rules={hits}; RF score={float(score):.4f}"
+                    + (
+                        f"; context score={context_blocks[int(position)]['score']:.4f}."
+                        if int(position) in context_blocks else "."
+                    )
                 ),
             }
+            if int(position) in context_blocks:
+                payload["context"] = context_blocks[int(position)]
 
             errors = validate_message(payload)
 

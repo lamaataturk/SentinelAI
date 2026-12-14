@@ -40,7 +40,10 @@ ID_PREFIX = {
 # Evidence references are "<kind>:<id>", e.g. "flow:f-000123", "alert:alert-0001".
 EVIDENCE_KINDS = {"flow", "alert", "incident", "assessment", "rule", "raw_log", "technique"}
 
-DETECTORS = {"rf", "rules", "hybrid", "ids"}           # ids = Wazuh/Suricata/AMiner (AIT-ADS)
+DETECTORS = {"rf", "rules", "hybrid", "ids", "context"}  # ids = Wazuh/Suricata/AMiner (AIT-ADS)
+# Detection Agent detectors (flow alerts). "context": raised only by the contextual second
+# stage (sentinelai/detection/context.py), i.e. neither the RF threshold nor a rule fired.
+FLOW_DETECTORS = ("rf", "rules", "hybrid", "context")
 IDS_SOURCES = {"wazuh", "suricata", "aminer"}
 SUPPORT_LEVELS = {"strong", "weak", "unmapped"}
 CONFIDENCE = {"high", "medium", "low"}
@@ -48,6 +51,8 @@ LINK_STRENGTH = {"strong", "weak"}
 INCIDENT_STATUS = {"open", "closed"}
 SEVERITIES = ("Low", "Medium", "High", "Critical")
 REVIEW_STATUS = {"pending", "approved", "rejected"}
+TRIAGE_ASSESSMENTS = {"likely_attack", "uncertain", "likely_benign_noise", "not_estimated"}
+RISK_CATEGORIES = {"confirmed_malicious", "high_confidence_suspicious", "insufficient_evidence", "unclassified"}
 KILL_CHAIN_STAGES = (
     "reconnaissance",
     "weaponization",
@@ -130,6 +135,22 @@ def _validate_alert(m, e, w):
         e.append(f"{w}: rules/hybrid alerts need at least one rule hit")
     if m["detector"] == "ids" and m["ids_source"] not in IDS_SOURCES:
         e.append(f"{w}: ids alerts need ids_source in {sorted(IDS_SOURCES)}")
+    # Optional (v1.0-compatible): the contextual second stage's score and its reasons.
+    context = m.get("context")
+    if m["detector"] == "context" and (context is None or m["rf_score"] is None):
+        e.append(f"{w}: context alerts need an rf_score and a context block")
+    if context is not None:
+        if not isinstance(context, dict):
+            e.append(f"{w}: context must be an object or null")
+        else:
+            for k in ("score", "threshold"):
+                v = context.get(k)
+                if not isinstance(v, (int, float)) or not 0.0 <= float(v) <= 1.0:
+                    e.append(f"{w}: context.{k} must be a number between 0 and 1")
+            if not isinstance(context.get("model"), str) or not context.get("model"):
+                e.append(f"{w}: context.model must name the model version")
+            if not isinstance(context.get("factors", []), list):
+                e.append(f"{w}: context.factors must be a list")
     if not m["evidence_refs"]:
         e.append(f"{w}: an alert must cite at least one flow, raw_log or rule")
 
@@ -184,6 +205,30 @@ def _validate_assessment(m, e, w):
         e.append(f"{w}: severity needs at least one reason")
     if m["review_status"] not in REVIEW_STATUS:
         e.append(f"{w}: review_status must be pending/approved/rejected")
+    triage = m.get("triage")              # optional (v1.0-compatible), advisory only
+    if triage is not None:
+        if not isinstance(triage, dict):
+            e.append(f"{w}: triage must be an object or null")
+        else:
+            if triage.get("kind") != "model_estimate":
+                e.append(f"{w}: triage.kind must be 'model_estimate'")
+            if triage.get("priority") not in (1, 2, 3):
+                e.append(f"{w}: triage.priority must be 1, 2 or 3")
+            if triage.get("assessment") not in TRIAGE_ASSESSMENTS:
+                e.append(f"{w}: triage.assessment must be one of {sorted(TRIAGE_ASSESSMENTS)}")
+            for reason in triage.get("reasons", []):
+                _check_refs(reason.get("evidence_refs", []), e, w + ".triage")
+    risk = m.get("risk")                  # optional (v1.0-compatible), kept apart from severity
+    if risk is not None:
+        if not isinstance(risk, dict):
+            e.append(f"{w}: risk must be an object or null")
+        else:
+            if risk.get("kind") != "evidence_assessment":
+                e.append(f"{w}: risk.kind must be 'evidence_assessment'")
+            if risk.get("category") not in RISK_CATEGORIES:
+                e.append(f"{w}: risk.category must be one of {sorted(RISK_CATEGORIES)}")
+            for reason in risk.get("reasons", []):
+                _check_refs(reason.get("evidence_refs", []), e, w + ".risk")
     for r in m["recommendations"]:
         _require(r, ("action", "reason", "requires_human_approval"), e, w + ".recommendation")
         if r.get("requires_human_approval") is not True:

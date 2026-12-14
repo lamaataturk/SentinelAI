@@ -231,7 +231,7 @@ def test_serving_a_messages_only_run_database_creates_no_table(tmp_path):
                  "/api/reviews/pending", "/api/run"):
         assert client.get(path).status_code == 200, path
     assert {r[0] for r in sqlite3.connect(db).execute("SELECT name FROM sqlite_master WHERE type='table'")} \
-        == tables_before == {"messages"}
+        == tables_before == {"messages", "message_chain"}
     assert _digest(db) == before
 
 

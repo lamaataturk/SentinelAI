@@ -1,0 +1,255 @@
+{
+  "features": "data/processed/features_wardbeck.csv.gz",
+  "networks": [
+    "wardbeck"
+  ],
+  "dns_rule_match": "any",
+  "model": "outputs/research_context_e2e_inputs/rf_bundle.joblib",
+  "database": "outputs/research_context_live/wardbeck/sentinelai_live.db",
+  "decision_policy": "contextual",
+  "context_model": "outputs/research_context/context_model.joblib",
+  "triage": true,
+  "audit_chain": {
+    "status": "intact",
+    "chained": 35851,
+    "head": "049b6727f2f06e7f6f8bcfbe0ec0507ebbd7c2a86bbfdab4c6aa71e669900211"
+  },
+  "flows": 390224,
+  "attack_flows": 20175,
+  "alerts": 35677,
+  "alerts_by_detector": {
+    "rf": 1791,
+    "hybrid": 26455,
+    "context": 4495,
+    "rules": 2936
+  },
+  "alerted_attack_flows": 19383,
+  "alerted_benign_flows": 16294,
+  "alerted_attack_flows_in_an_incident": 19376,
+  "alerts_not_in_an_open_incident": 5113,
+  "orchestrator": {
+    "alerts_processed": 35677,
+    "incidents_processed": 58,
+    "assessments_processed": 58,
+    "reports_processed": 0
+  },
+  "orchestrator_errors": [],
+  "incidents": 58,
+  "incidents_open": 58,
+  "severity": {
+    "Low": 58
+  },
+  "policy_rules": {
+    "SEV-LIMITED-EVIDENCE": 50,
+    "SEV-SINGLE-UNMAPPED": 8
+  },
+  "techniques": {
+    "T1048 (weak)": 21,
+    "T1595 (weak)": 2
+  },
+  "stages": {},
+  "top_incidents": [
+    {
+      "incident_id": "inc-wardbeck-a4fcc9742974",
+      "version": 1,
+      "alerts": 20468,
+      "attack_alerts": 14637,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-19T00:00:05Z",
+      "end_time": "2022-01-20T22:39:41Z",
+      "hosts": [
+        "10.132.56.81",
+        "172.21.240.214",
+        "192.168.127.254",
+        "192.168.96.4"
+      ],
+      "techniques": [
+        "T1048 (weak)"
+      ],
+      "stages": []
+    },
+    {
+      "incident_id": "inc-wardbeck-b5543c24342a",
+      "version": 1,
+      "alerts": 4741,
+      "attack_alerts": 4316,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-23T10:22:15Z",
+      "end_time": "2022-01-23T17:13:26Z",
+      "hosts": [
+        "10.132.56.81",
+        "10.132.57.136",
+        "192.168.96.4"
+      ],
+      "techniques": [
+        "T1048 (weak)",
+        "T1595 (weak)"
+      ],
+      "stages": []
+    },
+    {
+      "incident_id": "inc-wardbeck-8a772b0c0b47",
+      "version": 1,
+      "alerts": 1451,
+      "attack_alerts": 0,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-19T22:15:07Z",
+      "end_time": "2022-01-20T05:59:54Z",
+      "hosts": [
+        "172.21.240.214"
+      ],
+      "techniques": [
+        "T1048 (weak)"
+      ],
+      "stages": []
+    },
+    {
+      "incident_id": "inc-wardbeck-1f7e8f6c9975",
+      "version": 1,
+      "alerts": 598,
+      "attack_alerts": 0,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-21T10:13:39Z",
+      "end_time": "2022-01-21T14:47:00Z",
+      "hosts": [
+        "10.132.56.81",
+        "10.132.57.136"
+      ],
+      "techniques": [
+        "T1048 (weak)"
+      ],
+      "stages": []
+    },
+    {
+      "incident_id": "inc-wardbeck-a1ea2b570e40",
+      "version": 1,
+      "alerts": 436,
+      "attack_alerts": 422,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-23T11:12:47Z",
+      "end_time": "2022-01-23T12:11:15Z",
+      "hosts": [
+        "192.168.96.3",
+        "192.168.96.4",
+        "192.168.96.99"
+      ],
+      "techniques": [
+        "T1595 (weak)"
+      ],
+      "stages": []
+    },
+    {
+      "incident_id": "inc-wardbeck-913a4413ac23",
+      "version": 1,
+      "alerts": 370,
+      "attack_alerts": 0,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-20T20:06:53Z",
+      "end_time": "2022-01-20T21:29:54Z",
+      "hosts": [
+        "172.21.240.214"
+      ],
+      "techniques": [
+        "T1048 (weak)"
+      ],
+      "stages": []
+    },
+    {
+      "incident_id": "inc-wardbeck-a923b3d3f583",
+      "version": 1,
+      "alerts": 297,
+      "attack_alerts": 0,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-22T08:24:41Z",
+      "end_time": "2022-01-22T10:23:09Z",
+      "hosts": [
+        "10.132.56.81",
+        "172.21.241.225",
+        "192.168.98.243"
+      ],
+      "techniques": [
+        "T1048 (weak)"
+      ],
+      "stages": []
+    },
+    {
+      "incident_id": "inc-wardbeck-68a2d5d58bf0",
+      "version": 1,
+      "alerts": 289,
+      "attack_alerts": 0,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-20T09:42:59Z",
+      "end_time": "2022-01-20T11:06:25Z",
+      "hosts": [
+        "10.132.56.81"
+      ],
+      "techniques": [
+        "T1048 (weak)"
+      ],
+      "stages": []
+    },
+    {
+      "incident_id": "inc-wardbeck-5b7812e086c7",
+      "version": 1,
+      "alerts": 250,
+      "attack_alerts": 0,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-19T17:38:42Z",
+      "end_time": "2022-01-19T19:20:25Z",
+      "hosts": [
+        "10.132.56.81",
+        "10.132.57.136"
+      ],
+      "techniques": [
+        "T1048 (weak)"
+      ],
+      "stages": []
+    },
+    {
+      "incident_id": "inc-wardbeck-7ed83be40630",
+      "version": 1,
+      "alerts": 226,
+      "attack_alerts": 0,
+      "severity": "Low",
+      "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+      "start_time": "2022-01-19T12:42:07Z",
+      "end_time": "2022-01-19T14:25:32Z",
+      "hosts": [
+        "10.132.56.81"
+      ],
+      "techniques": [
+        "T1048 (weak)"
+      ],
+      "stages": []
+    }
+  ],
+  "contract_and_reference_errors": [],
+  "evidence_validation": {
+    "valid": true,
+    "messages_checked": 35851,
+    "flow_references_checked": true
+  },
+  "reports": [
+    "outputs/research_context_live/wardbeck/reports/repreq-97e51b386b0d4fc5bf07a4c3369e4997.md"
+  ],
+  "report_files_bytes": {
+    "repreq-97e51b386b0d4fc5bf07a4c3369e4997.evidence.csv": 5410990,
+    "repreq-97e51b386b0d4fc5bf07a4c3369e4997.md": 24319
+  },
+  "timing": {
+    "detection_s": 7.3,
+    "orchestrator_s": 6.0,
+    "reporting_s": 9.5,
+    "reporting_peak_python_memory_mb": 200.6,
+    "checks_s": 2.4
+  }
+}

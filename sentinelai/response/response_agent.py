@@ -6,8 +6,59 @@ from datetime import datetime, timezone
 from sqlite3 import IntegrityError
 from uuid import NAMESPACE_URL, uuid5
 
+import logging
+import re
+
 from sentinelai.contracts.messages import KILL_CHAIN_STAGES, SCHEMA_VERSION, validate_message
 from sentinelai.response.recommendations import build_recommendations
+from sentinelai.response.risk import assess_risk
+
+log = logging.getLogger("sentinelai.response")
+
+# Least privilege, decided in code (Lab 8, layer 3): the Response Agent only ever advises
+# analysis and evidence handling. Any recommendation that would change systems (block,
+# isolate, kill, delete ...) is refused here, whatever produced it, so a future
+# catalogue entry or model output cannot slip an automated containment step through.
+FORBIDDEN_ACTION = re.compile(
+    r"\b(block|isolat\w*|quarantin\w*|shut ?down|kill|terminat\w*|delet\w*|wipe|disabl\w*|"
+    r"revok\w*|reset password|reimag\w*|firewall rule|null-?route)\b", re.IGNORECASE)
+
+
+def enforce_action_policy(recommendations: list[dict]) -> list[dict]:
+    """Drop recommendations that are not advisory; every kept one needs human approval."""
+    kept = []
+    for item in recommendations:
+        if FORBIDDEN_ACTION.search(item.get("action", "")) or item.get("requires_human_approval") is not True:
+            log.warning("Refused a non-advisory recommendation: %r", item.get("action"))
+            continue
+        kept.append(item)
+    return kept
+
+
+def triage_recommendations(triage: dict | None) -> list[dict]:
+    """Context-aware advice from the incident triage (advisory, always human-approved)."""
+    if not triage or triage.get("assessment") in (None, "not_estimated", "uncertain"):
+        return []
+    strongest = [f"alert:{a['alert_id']}" for a in triage.get("strongest_alerts", [])]
+    share = triage["expected_attack_share"]
+    if triage["assessment"] == "likely_attack":
+        return [{
+            "action": "Review this incident before lower-priority ones, starting with its strongest alerts; "
+                      "confirm with host or IDS evidence before any escalation.",
+            "reason": (f"Model estimate: about {share['estimate']:.0%} of its alerts look like attack activity "
+                       f"(90% interval {share['low']:.0%}-{share['high']:.0%}). Evidence includes "
+                       + ", ".join(strongest) + ". An estimate is not a confirmed stage."),
+            "technique_id": None,
+            "requires_human_approval": True,
+        }]
+    return [{
+        "action": "Verify that the hosts' usual DNS and HTTPS behaviour explains these alerts before "
+                  "closing the incident as a probable false positive.",
+        "reason": (f"Model estimate: at most {share['high']:.0%} of its alerts look like attack activity. "
+                   "Closing remains an analyst decision."),
+        "technique_id": None,
+        "requires_human_approval": True,
+    }]
 
 DEMO_ASSET_INVENTORY = {"fixture-net": {"host:wordpress": "high"}}
 _SUPPORT = {"unmapped": 0, "weak": 1, "strong": 2}
@@ -198,7 +249,21 @@ class ResponseAgent:
         exploitation_confirmations: Mapping[
             tuple[str, int], Iterable[ExploitationConfirmation]
         ] | None = None,
+        triage=None,
+        risk: bool = False,
     ):
+        """triage: an IncidentTriage (sentinelai/investigation/triage.py) or None.
+
+        With a triage, each Assessment carries an advisory ``triage`` block (priority and
+        expected attack share with its reasons) and triage-based advice. Severity is
+        unaffected: it stays the O-4 policy decision.
+
+        risk=True adds an uncertainty-aware ``risk`` block (sentinelai/response/risk.py):
+        evidence confidence, potential impact and missing telemetry, kept apart from severity.
+        """
+        self.triage = triage
+        self.risk = risk
+        self._alerts = {}
         self.asset_inventory = {network: dict(assets) for network, assets in asset_inventory.items()}
         self.exploitation_confirmations = {
             key: tuple(confirmations) for key, confirmations in (exploitation_confirmations or {}).items()
@@ -227,6 +292,16 @@ class ResponseAgent:
             asset_inventory=self.asset_inventory,
             exploitation_confirmations=self.exploitation_confirmations.get((incident_id, version), ()),
         )
+        triage = risk = None
+        if self.triage is not None or self.risk:
+            missing = [a for a in latest["alert_ids"] if a not in self._alerts]
+            if missing:              # one read of the stored alerts, refreshed only when needed
+                self._alerts = {a["message_id"]: a for a in memory.read("Alert")}
+            members = [self._alerts[a] for a in latest["alert_ids"] if a in self._alerts]
+            if self.triage is not None:
+                triage = self.triage.assess(latest, members)
+            if self.risk:
+                risk = assess_risk(latest, members, triage)
         assessment = {
             "message_id": message_id,
             "message_type": "Assessment",
@@ -239,9 +314,14 @@ class ResponseAgent:
             "severity": decision.severity,
             "policy_rule_id": decision.rule_id,
             "severity_reasons": list(decision.reasons),
-            "recommendations": recommendations_for(latest),
+            "recommendations": enforce_action_policy(
+                triage_recommendations(triage) + recommendations_for(latest)),
             "review_status": "pending",
         }
+        if triage is not None:
+            assessment["triage"] = triage
+        if risk is not None:
+            assessment["risk"] = risk
         try:
             memory.write(assessment)
         except IntegrityError:

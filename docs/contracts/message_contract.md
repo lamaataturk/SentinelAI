@@ -30,6 +30,8 @@ IP rule (v1.0, amended 23 Nov): Detection Agent alerts always need `src_ip` and 
 
 Other rules: rf and hybrid alerts need a score; rules and hybrid alerts need a rule hit; every alert cites at least one flow, raw log or rule.
 
+Optional, added 13 Dec 2026 (older alerts stay valid): `context` {score 0–1, threshold 0–1, model, factors [{feature, description, value, effect}]}, written by the opt-in contextual alert policy (`docs/research/agent_intelligence_upgrade.md`). Detector `context` = raised by host/DNS context only (neither the RF threshold nor a rule fired); such alerts need `rf_score` and `context`.
+
 ## IncidentUpdate (Investigation Agent)
 
 `incident_id` (`inc-…`), `version` (goes up with each update), `status`, `network`, `alert_ids`, `entities` {ips, hosts, users}, `start_time`, `end_time`, `link_reasons` [{alert_id, linked_to, shared_entity, gap_seconds, strength}], `candidate_techniques` [{technique_id, name, support, evidence_refs}], `stage_hypotheses` [{stage, support, evidence_refs}], `confidence`, `uncertainty_notes`.
@@ -40,7 +42,11 @@ Rules: support is strong / weak / unmapped. Any technique that is not unmapped n
 
 `incident_id`, `incident_version` (the version it judged), `severity` (Low / Medium / High / Critical), `policy_rule_id`, `severity_reasons`, `recommendations` [{action, reason, technique_id, requires_human_approval}], `review_status` (pending / approved / rejected).
 
-Rule: `requires_human_approval` is always `true`. The system only advises.
+Rule: `requires_human_approval` is always `true`. The system only advises. The Response Agent also refuses, in code, any recommendation that would change systems (block, isolate, delete, disable …).
+
+Optional, added 13 Dec 2026: `triage` {kind `model_estimate`, priority 1–3, assessment likely_attack / uncertain / likely_benign_noise / not_estimated, expected_attack_share {estimate, low, high}, reasons [{kind, text, evidence_refs}], …}. Advisory only: it never changes `severity`.
+
+Optional, added 13 Dec 2026: `risk` {kind `evidence_assessment`, category confirmed_malicious / high_confidence_suspicious / insufficient_evidence / unclassified, evidence_confidence, potential_impact, missing_telemetry, reasons [{kind, text, evidence_refs}], …}. `confirmed_malicious` needs analyst-reviewed (strong) evidence. It never changes `severity`.
 
 ## ReportRequest (orchestrator or analyst)
 

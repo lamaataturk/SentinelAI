@@ -1,0 +1,55 @@
+{
+  "netflow+ait_ads": {
+    "incidents": 325,
+    "with_attack": 17,
+    "severity": {
+      "Low": 325
+    },
+    "category_by_content": {
+      "high_confidence_suspicious": {
+        "mixed": 3,
+        "benign": 3,
+        "attack_majority": 4
+      },
+      "insufficient_evidence": {
+        "benign": 98,
+        "mixed": 3,
+        "attack_majority": 1
+      },
+      "unclassified": {
+        "benign": 207,
+        "attack_majority": 6
+      }
+    },
+    "hcs_precision": 0.7,
+    "hcs_recall": 0.412,
+    "benign_flagged_hcs": 3,
+    "attack_incidents_unclassified": 6,
+    "mean_techniques_per_attack_incident": 1.71,
+    "mean_attack_phases_per_attack_incident": 2.59
+  },
+  "netflow_only": {
+    "incidents": 133,
+    "with_attack": 12,
+    "severity": {
+      "Low": 133
+    },
+    "category_by_content": {
+      "insufficient_evidence": {
+        "mixed": 6,
+        "benign": 111,
+        "attack_majority": 5
+      },
+      "unclassified": {
+        "benign": 10,
+        "attack_majority": 1
+      }
+    },
+    "hcs_precision": null,
+    "hcs_recall": 0.0,
+    "benign_flagged_hcs": 0,
+    "attack_incidents_unclassified": 1,
+    "mean_techniques_per_attack_incident": 1.33,
+    "mean_attack_phases_per_attack_incident": 0.0
+  }
+}

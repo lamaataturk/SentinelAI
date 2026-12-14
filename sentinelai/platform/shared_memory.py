@@ -1,4 +1,5 @@
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -18,7 +19,39 @@ _SCHEMA = """
 
     CREATE INDEX IF NOT EXISTS idx_messages_type
         ON messages(message_type);
+
+    -- Tamper-evident audit chain (Lab 8 "hash-chained audit log"): one row per message,
+    -- written in the same transaction as the message. chain_sha256 =
+    -- SHA-256(previous chain_sha256 | message_id | SHA-256(body)). verify_chain() recomputes it.
+    CREATE TABLE IF NOT EXISTS message_chain (
+        seq INTEGER PRIMARY KEY,
+        message_id TEXT NOT NULL UNIQUE,
+        body_sha256 TEXT NOT NULL,
+        chain_sha256 TEXT NOT NULL
+    );
 """
+
+GENESIS = "0" * 64
+
+
+def _body_digest(body: str) -> str:
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _link(previous: str, message_id: str, body_sha256: str) -> str:
+    return hashlib.sha256(f"{previous}|{message_id}|{body_sha256}".encode("utf-8")).hexdigest()
+
+
+def _append_chain(conn, rows) -> None:
+    """Extend the audit chain with (message_id, body) rows, inside the caller's transaction."""
+    last = conn.execute("SELECT chain_sha256 FROM message_chain ORDER BY seq DESC LIMIT 1").fetchone()
+    head = last[0] if last else GENESIS
+    links = []
+    for message_id, body in rows:
+        digest = _body_digest(body)
+        head = _link(head, message_id, digest)
+        links.append((message_id, digest, head))
+    conn.executemany("INSERT INTO message_chain (message_id, body_sha256, chain_sha256) VALUES (?, ?, ?)", links)
 
 
 # Reviewed-observation tables: created on the first observation write, never on open.
@@ -98,6 +131,7 @@ class SharedMemory:
                     body,
                 ),
             )
+            _append_chain(conn, [(message["message_id"], body)])
 
     def write_many(self, messages):
         """Write several messages in one transaction: all of them or none.
@@ -122,6 +156,7 @@ class SharedMemory:
         with closing(self._connect()) as conn, conn:
             conn.executescript(_SCHEMA)
             conn.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?)", rows)
+            _append_chain(conn, [(row[0], row[4]) for row in rows])
 
     def read(self, message_type=None):
         if message_type is not None and message_type not in MESSAGE_TYPES:
@@ -260,3 +295,50 @@ class SharedMemory:
             wanted = set(alert_ids)
             observations = [item for item in observations if item["alert_id"] in wanted]
         return observations
+
+    def verify_chain(self) -> dict:
+        """Recompute the audit chain read-only and report every break.
+
+        Detects an edited body, a deleted or reordered message, and messages written
+        without a chain entry (e.g. by a raw INSERT). Databases created before the chain
+        existed report status "no_chain"; messages written before the chain started
+        are counted as "unchained_before_chain_start", not as tampering.
+        Limitation: someone who can rewrite the whole file can also rewrite the chain;
+        compare ``head`` with a copy kept elsewhere (the run summary) to detect that.
+        """
+        conn = self._read_connection()
+        if conn is None:
+            return {"status": "empty", "messages": 0, "chained": 0, "head": None, "problems": []}
+        with closing(conn):
+            messages = conn.execute("SELECT rowid, message_id, body FROM messages ORDER BY rowid").fetchall()
+            if not table_exists(conn, "message_chain"):
+                return {"status": "no_chain", "messages": len(messages), "chained": 0, "head": None,
+                        "problems": []}
+            chain = conn.execute(
+                "SELECT seq, message_id, body_sha256, chain_sha256 FROM message_chain ORDER BY seq").fetchall()
+        problems = []
+        by_id = {message_id: body for _, message_id, body in messages}
+        chained_ids = [row[1] for row in chain]
+        chained = set(chained_ids)
+        first = next((i for i, (_, message_id, _) in enumerate(messages) if message_id in chained), len(messages))
+        legacy = first
+        for _, message_id, _ in messages[first:]:
+            if message_id not in chained:
+                problems.append({"message_id": message_id, "problem": "message without a chain entry"})
+        head = GENESIS
+        order = [m[1] for m in messages[first:] if m[1] in chained]
+        if order != chained_ids[:len(order)]:
+            problems.append({"message_id": None, "problem": "messages are not in chain order"})
+        for _, message_id, digest, link in chain:
+            body = by_id.get(message_id)
+            if body is None:
+                problems.append({"message_id": message_id, "problem": "chained message is missing"})
+            elif _body_digest(body) != digest:
+                problems.append({"message_id": message_id, "problem": "message body changed after it was written"})
+            expected = _link(head, message_id, digest)
+            if expected != link:
+                problems.append({"message_id": message_id, "problem": "chain link does not match"})
+            head = link
+        return {"status": "intact" if not problems else "broken", "messages": len(messages),
+                "chained": len(chain), "unchained_before_chain_start": legacy,
+                "head": head if chain else None, "problems": problems[:50], "problem_count": len(problems)}

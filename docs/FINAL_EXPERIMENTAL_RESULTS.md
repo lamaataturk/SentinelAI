@@ -106,6 +106,10 @@ Source: `docs/evaluation/investigation_quality_evaluation.md` and Phase 2/3 rese
 | DNS size rule on port 53 only (V1) | rules-only F1 on the non-test networks 0.496 → 0.572; benign alerts in incidents 240,986 → 115,623; benign-only incidents 121 → 148. Not deployed; this is the Detection owner's decision | §3 there; `investigation_agent_evaluation.md` §12.5 |
 | `dns_rule_match="all"` for T1048 | 0 T1048 hypotheses on all six networks, because `R-DNS-VOLUME-HIGH` never fires | `investigation_agent_evaluation.md` §12.4 |
 | join exfiltration and intrusion incidents by shared host | 1 relevant pair among 18-28 candidates per intrusion incident. Not added | §12.3 there |
+| contextual second-stage alert policy (13 Dec, opt-in) | test F1 0.749 vs Hybrid OR 0.698 (RF-only 0.854); recall 0.953; benign alerts inside incidents 240,988 → 107,398; attack steps in incidents 94 → 104; incidents 133 → 292. Not the default; Detection owner's decision | `docs/research/agent_intelligence_upgrade.md` §3-§4 |
+| incident triage (advisory) | P1 queue of 10-15 incidents holds 72-91% of attack alerts; ranks no better than mean RF score (ROC-AUC 0.917 vs 0.992 on the OR runs) | same, §5 |
+| learned correlation (pairwise linker, 13 Dec) | incidents 133 → 80, incidents with attack 12 → 17, but mean purity 0.85 → 0.82 and mean incident objective 0.82 → 0.80; 2 of 5 networks worse. Not adopted | `agent_intelligence_upgrade.md` §7a |
+| second sensor: AIT-ADS IDS alerts + NetFlow (13 Dec, separate databases) | 0 contract errors on 2.6M IDS alerts; severity still Low everywhere (no reviewed evidence); the new risk block marks 10 incidents high-confidence suspicious, 7 containing attack (precision 0.70, 95% CI 0.40-0.89; recall 0.41, 0.22-0.64), including the main intrusion of all 5 test networks. NetFlow only: 0 | `docs/research/severity_and_telemetry.md` |
 
 ## 7. Reproducibility
 
