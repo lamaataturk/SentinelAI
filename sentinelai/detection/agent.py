@@ -87,6 +87,92 @@ def _check_threshold(value) -> float:
     return threshold
 
 
+def alert_id_for_flow(flow_id) -> str:
+    """Alert ID of a flow: 64 bits of the flow ID's hash (two flows sharing an ID would
+    silently drop the second alert)."""
+    return "alert-" + hashlib.sha256(str(flow_id).encode()).hexdigest()[:16]
+
+
+def build_flow_alert(row, score: float, hits: list, rf_flag: bool, created_at: str, first_seen: str,
+                     last_seen: str, context_block: dict | None = None, rules_block: dict | None = None) -> dict:
+    """One contract-valid Alert for a flagged flow (batch and streaming Detection Agent).
+
+    rules_block (optional, streaming agent): the rule-threshold version in force.
+    """
+    rule_flag = bool(hits)
+    if rf_flag and rule_flag:
+        detector = "hybrid"
+    elif rf_flag:
+        detector = "rf"
+    elif rule_flag:
+        detector = "rules"
+    else:
+        # Contextual policy only: neither stage-one detector fired; host and
+        # DNS context raised the score (the reasons are in "context").
+        detector = "context"
+
+    raw_id = str(row["flow_id"])
+    protocol = int(row["protocol"])
+
+    if protocol not in {6, 17}:
+        raise ValueError(
+            f"Unsupported protocol for flow {raw_id}: {protocol}"
+        )
+
+    payload = {
+        "message_id": alert_id_for_flow(raw_id),
+        "message_type": "Alert",
+        "schema_version": "1.0",
+        "created_at": created_at,
+        "producer": "detection_agent",
+        "evidence_refs": (
+            [f"flow:{raw_id}"]
+            + [f"rule:{rule}" for rule in hits]
+        ),
+        "network": str(row["network"]),
+        "detector": detector,
+        "first_seen": first_seen,
+        "last_seen": last_seen,
+        "src_ip": str(row["src_ip"]),
+        "dst_ip": str(row["dst_ip"]),
+        # Flow alerts name both endpoints. host_ip is for IDS alerts
+        # that only know the reporting host (message contract).
+        "host_ip": None,
+        "src_port": int(row["src_port"]),
+        "dst_port": int(row["dst_port"]),
+        "protocol": protocol,
+        # Every flow is scored, so every flow alert carries its score; a
+        # rules-only alert simply has a score under the model's threshold.
+        "rf_score": float(score),
+        "rule_hits": list(hits),
+        "ids_source": None,
+        "signature": None,
+        "user": None,
+        "hostname": None,
+        "summary": (
+            f"{detector} detection for flow {raw_id}; "
+            f"rules={list(hits)}; RF score={float(score):.4f}"
+            + (
+                f"; context score={context_block['score']:.4f}."
+                if context_block is not None else "."
+            )
+        ),
+    }
+    if context_block is not None:
+        payload["context"] = context_block
+    if rules_block is not None:
+        payload["rules"] = rules_block
+
+    errors = validate_message(payload)
+
+    if errors:
+        raise ValueError(
+            "Generated Alert violates shared message contract: "
+            + "; ".join(errors)
+        )
+    return payload
+
+
 class DetectionAgent:
 
     def __init__(
@@ -240,91 +326,16 @@ class DetectionAgent:
             score = probabilities[position]
             hits = all_hits[position]
 
-            rf_flag = bool(rf_flags[position])
-            rule_flag = bool(hits)
-
-            if rf_flag and rule_flag:
-                detector = "hybrid"
-            elif rf_flag:
-                detector = "rf"
-            elif rule_flag:
-                detector = "rules"
-            else:
-                # Contextual policy only: neither stage-one detector fired; host and
-                # DNS context raised the score (the reasons are in "context").
-                detector = "context"
-
             raw_id = str(row["flow_id"])
-            # 64 bits of the flow ID's hash: two flows sharing an ID would
-            # silently drop the second alert.
-            suffix = hashlib.sha256(
-                raw_id.encode()
-            ).hexdigest()[:16]
-
-            message_id = f"alert-{suffix}"
+            message_id = alert_id_for_flow(raw_id)
 
             if message_id in existing:
                 continue
 
-            first_seen = first_seen_all[k]
-            last_seen = last_seen_all[k]
-
-            protocol = int(row["protocol"])
-
-            if protocol not in {6, 17}:
-                raise ValueError(
-                    f"Unsupported protocol for flow {raw_id}: {protocol}"
-                )
-
-            payload = {
-                "message_id": message_id,
-                "message_type": "Alert",
-                "schema_version": "1.0",
-                "created_at": created_at,
-                "producer": "detection_agent",
-                "evidence_refs": (
-                    [f"flow:{raw_id}"]
-                    + [f"rule:{rule}" for rule in hits]
-                ),
-                "network": str(row["network"]),
-                "detector": detector,
-                "first_seen": first_seen,
-                "last_seen": last_seen,
-                "src_ip": str(row["src_ip"]),
-                "dst_ip": str(row["dst_ip"]),
-                # Flow alerts name both endpoints. host_ip is for IDS alerts
-                # that only know the reporting host (message contract).
-                "host_ip": None,
-                "src_port": int(row["src_port"]),
-                "dst_port": int(row["dst_port"]),
-                "protocol": protocol,
-                # Every flow is scored, so every flow alert carries its score; a
-                # rules-only alert simply has a score under the model's threshold.
-                "rf_score": float(score),
-                "rule_hits": hits,
-                "ids_source": None,
-                "signature": None,
-                "user": None,
-                "hostname": None,
-                "summary": (
-                    f"{detector} detection for flow {raw_id}; "
-                    f"rules={hits}; RF score={float(score):.4f}"
-                    + (
-                        f"; context score={context_blocks[int(position)]['score']:.4f}."
-                        if int(position) in context_blocks else "."
-                    )
-                ),
-            }
-            if int(position) in context_blocks:
-                payload["context"] = context_blocks[int(position)]
-
-            errors = validate_message(payload)
-
-            if errors:
-                raise ValueError(
-                    "Generated Alert violates shared message contract: "
-                    + "; ".join(errors)
-                )
+            payload = build_flow_alert(
+                row, float(score), hits, bool(rf_flags[position]), created_at,
+                first_seen_all[k], last_seen_all[k], context_blocks.get(int(position)),
+            )
 
             existing.add(message_id)
             written.append(payload)
