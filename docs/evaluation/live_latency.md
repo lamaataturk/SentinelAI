@@ -53,16 +53,9 @@ How to read it:
 
 A first run replayed `features_fox.csv.gz` (`outputs/live_stream/fox-18jan`). Its live window features differed from the file for 42,819 of 99,965 flows, mostly `win5_conn_count` (lower in the replay). The cause is in the input, not the streaming code: the batch build on the same rounded records gives the same 42,815 differences. 351,546 of fox's 351,908 records have sub-millisecond start times, which the feature file rounds to the millisecond; 146,255 flows then share a start millisecond with another flow of the same host (mostly scan probes), and flows that start at the same time do not see each other in the past-only window. From the archive, the live window features equal the feature file for every 18 Jan flow (the only 4 differences are in the 5-minute warm-up before midnight, which has no earlier flows in the replay). **Replay from the archive** (`--source zip`, also what `--source auto` picks first). The latency numbers of the two runs are close (detection mean 5.1 s vs 4.1 s; time to incident p95 44 s in both).
 
-### Adaptive rules on fox: more alerts, mostly false
+### Adaptive rules on fox
 
-Same 18 Jan flows, evaluation only (labels read after the run):
-
-| Thresholds | Attack flows alerted (of 56,505) | Benign flows alerted | Precision |
-|---|---:|---:|---:|
-| Fixed, tuned (batch Detection Agent: 10 / 1000 / 450) | 52,059 | 1,717 | 96.8% |
-| Adaptive (this run) | 52,107 | 4,681 | 91.8% |
-
-On fox the only change was `R-MANY-PORTS-5MIN`, lowered 10 → 8 → 7 → 6 → 5 between 03:00 and 06:00, its hard lower bound. The baseline was learned from the quiet night (5 to 12 hosts, at most 4 distinct ports per host), so 1.25 × that is far below the daytime traffic, and the rule then fired on 2,964 more benign flows for 48 more attack flows. After the attack starts, hosts that raise alerts are kept out of learning, so the threshold stayed at 5. This is a result for the team to decide on (see the detection spec): raise the lower bound of the ports rule to the tuned 10 (it could then only loosen), require more hosts or a full day before the first change, or keep adaptation off by default and turn it on per network with analyst feedback.
+This run used the first adaptive floors: on 18 Jan the ports rule went from 10 to 5 during the quiet night, giving 4,681 benign alerts instead of 1,717 with fixed thresholds, for 48 more attack flows. The policy was then re-chosen on the validation network santos (`docs/evaluation/adaptive_rules.md`): the floor is now the tuned value, which gives exactly the fixed-threshold alerts on fox (52,059 attack flows, 1,717 benign). The latencies above do not depend on this choice beyond the 3,000 fewer alerts to process.
 
 ## Synthetic check (not AIT, not for the slides)
 

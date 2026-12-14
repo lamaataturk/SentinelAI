@@ -73,7 +73,7 @@ def test_rules_empty_on_demo_data_then_history_feedback_and_reset(api, demo_sett
     body = api.get("/api/rules").json()
     net = body["networks"][0]
     assert net["version"] == 2 and net["thresholds"]["R-DNS-LARGE-QUERY"] == 405.0
-    assert net["initial"] == TUNED and body["bounds"]["R-DNS-LARGE-QUERY"] == {"min": 350.0, "max": 540.0}
+    assert net["initial"] == TUNED and body["bounds"]["R-DNS-LARGE-QUERY"] == {"min": 450.0, "max": 540.0}
 
     r = api.post("/api/alerts/alert-0007/feedback", json={"verdict": "rejected", "analyst": "Lama"})
     assert r.status_code == 201 and r.json()["verdict"] == "rejected"

@@ -74,7 +74,8 @@ def test_per_flow_alerts_equal_the_batch_detection_agent(model, tmp_path):
 
 def test_alerts_record_the_rule_version_in_force(model, tmp_path):
     flows = synthetic_flows(hours=4.0, clients=20, seed=9)
-    _, alerts, memory = stream_rows(flows, model, tmp_path, adaptive=True)
+    from sentinelai.detection.adaptive import WIDE_BOUNDS, AdaptivePolicy
+    _, alerts, memory = stream_rows(flows, model, tmp_path, adaptive=True, policy=AdaptivePolicy(bounds=WIDE_BOUNDS))
     from sentinelai.detection.adaptive import ThresholdStore
     store = ThresholdStore(memory.db_path)
     assert store.latest_version("synth") > 1

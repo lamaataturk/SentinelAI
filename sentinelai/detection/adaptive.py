@@ -46,13 +46,21 @@ FEEDBACK_VERDICTS = ("confirmed", "rejected")
 INTEGER_RULES = {"R-MANY-PORTS-5MIN", "R-DNS-VOLUME-HIGH"}
 DNS_RULES = {"R-DNS-VOLUME-HIGH", "R-DNS-LARGE-QUERY"}
 
-# Hard bounds. The lower bound keeps a rule above routine traffic, the upper bound is the
-# most an attacker (or a run of false-positive feedback) can ever push it. They sit around
-# the values tuned on the non-test networks (10 / 1000 / 450): docs/specs/2_detection_agent.md.
+# Hard bounds. Floor = the value tuned on the non-test networks (10 / 1000 / 450): a rule can
+# only become LESS sensitive than validated, never more (decision of 14 Dec 2026, measured in
+# docs/evaluation/live_latency.md: lowering from the baseline only added false alerts on santos,
+# russellmitchell, shaw and fox, and found no extra attack flow on santos). The ceiling is the
+# most an attacker or a run of false-positive feedback can ever push a rule.
 DEFAULT_BOUNDS = {
-    "R-MANY-PORTS-5MIN": (5.0, 25.0),        # AIT service scans touch hundreds of ports
-    "R-DNS-VOLUME-HIGH": (300.0, 1500.0),    # the tuned 1000 keeps this rule quiet on purpose
-    "R-DNS-LARGE-QUERY": (350.0, 540.0),     # tuned 450 + 20%; above some exfiltration averages (459, 495): team decision
+    "R-MANY-PORTS-5MIN": (10.0, 25.0),       # AIT service scans touch hundreds of ports
+    "R-DNS-VOLUME-HIGH": (1000.0, 1500.0),   # the tuned 1000 keeps this rule quiet on purpose
+    "R-DNS-LARGE-QUERY": (450.0, 540.0),     # +20%; above some exfiltration averages (459, 495)
+}
+# The first bounds (lower floors), kept for comparison runs (scripts/evaluate_adaptive_rules.py).
+WIDE_BOUNDS = {
+    "R-MANY-PORTS-5MIN": (5.0, 25.0),
+    "R-DNS-VOLUME-HIGH": (300.0, 1500.0),
+    "R-DNS-LARGE-QUERY": (350.0, 540.0),
 }
 
 SCHEMA = """
@@ -262,6 +270,8 @@ class AdaptivePolicy:
     min_false_positives: int = 2
     fp_headroom: float = 1.05
     max_samples_per_host: int = 5000
+    warmup_s: float = 0.0                   # event time to observe before the first change
+    feedback_only: bool = False             # True: only analyst feedback moves a threshold
 
     def __post_init__(self):
         for rule_id, (low, high) in self.bounds.items():
@@ -299,6 +309,7 @@ class AdaptiveRuleThresholds:
         self._blocked_up: set[str] = set()
         self._feedback_seq = 0
         self._next_update = None
+        self._first_t = None
         self.updates = 0
 
     # ---------------------------------------------------------------- state
@@ -329,6 +340,7 @@ class AdaptiveRuleThresholds:
         """One flow: its event time (s), source host, rule feature values, and whether it raised an alert."""
         if self._next_update is None:
             self._next_update = t + self.policy.update_every_s
+            self._first_t = t
         if flagged:
             # never learn from flagged flows; keep the whole host out for one baseline window
             self._quarantine[host] = t + self.policy.baseline_window_s
@@ -400,7 +412,12 @@ class AdaptiveRuleThresholds:
         for rule_id in RULE_DEFINITIONS:
             current = self.thresholds[rule_id]
             low, high = p.bounds.get(rule_id, (current, current))
-            candidate, why = self._baseline(rule_id, t)
+            if p.feedback_only:
+                candidate, why = None, "baseline learning off (feedback only)"
+            elif self._first_t is not None and t - self._first_t < p.warmup_s:
+                candidate, why = None, f"warm-up: {(t - self._first_t) / 3600:.1f} h of {p.warmup_s / 3600:.0f} h observed"
+            else:
+                candidate, why = self._baseline(rule_id, t)
             parts, sources = [], []
             if candidate is None:
                 candidate = current

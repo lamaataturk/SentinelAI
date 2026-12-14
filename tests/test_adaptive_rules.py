@@ -2,8 +2,10 @@
 resistance, drift guard, analyst feedback, reset, and the versioned change log."""
 import pytest
 
-from sentinelai.detection.adaptive import (DEFAULT_BOUNDS, AdaptivePolicy, AdaptiveRuleThresholds,
+from sentinelai.detection.adaptive import (DEFAULT_BOUNDS, WIDE_BOUNDS, AdaptivePolicy, AdaptiveRuleThresholds,
                                            ThresholdStore)
+
+WIDE = AdaptivePolicy(bounds=WIDE_BOUNDS)        # floors below the tuned values, to test falling
 
 DEFAULTS = {"R-MANY-PORTS-5MIN": 10, "R-DNS-VOLUME-HIGH": 1000, "R-DNS-LARGE-QUERY": 450}
 HOUR = 3600.0
@@ -57,14 +59,23 @@ def test_rise_is_limited_per_window_and_by_the_hard_bound(store):
 
 
 def test_fall_is_limited_per_window_and_stops_at_the_lower_bound(store):
-    l = learner(store)
+    l = learner(store, WIDE)
     before = l.thresholds["R-DNS-VOLUME-HIGH"]
     feed_window(l, 0, HOSTS, values(dns_count=3))
     assert l.thresholds["R-DNS-VOLUME-HIGH"] == pytest.approx(before * 0.8)
     for w in range(1, 30):
         feed_window(l, w * HOUR, HOSTS, values(dns_count=3))
-    assert l.thresholds["R-DNS-VOLUME-HIGH"] == DEFAULT_BOUNDS["R-DNS-VOLUME-HIGH"][0]
-    assert l.thresholds["R-DNS-LARGE-QUERY"] == DEFAULT_BOUNDS["R-DNS-LARGE-QUERY"][0]
+    assert l.thresholds["R-DNS-VOLUME-HIGH"] == WIDE_BOUNDS["R-DNS-VOLUME-HIGH"][0]
+    assert l.thresholds["R-DNS-LARGE-QUERY"] == WIDE_BOUNDS["R-DNS-LARGE-QUERY"][0]
+
+
+def test_default_never_goes_below_the_tuned_thresholds(store):
+    """Decision of 14 Dec 2026: the floor is the validated value; quiet traffic cannot lower it."""
+    l = learner(store)
+    for w in range(20):
+        feed_window(l, w * HOUR, HOSTS, values(ports=1, dns_count=1, dns_avg=60.0))
+    assert l.thresholds == {k: float(v) for k, v in DEFAULTS.items()} and l.version == 1
+    assert all(DEFAULT_BOUNDS[r][0] == float(v) for r, v in DEFAULTS.items())
 
 
 def test_flagged_flows_are_never_learned(store):
@@ -72,6 +83,16 @@ def test_flagged_flows_are_never_learned(store):
     for w in range(5):
         assert feed_window(l, w * HOUR, HOSTS, values(dns_avg=60.0, dns_count=2), flagged=True) == []
     assert l.version == 1
+
+
+def test_warm_up_and_feedback_only_hold_the_baseline(store):
+    l = learner(store, AdaptivePolicy(bounds=WIDE_BOUNDS, warmup_s=3 * HOUR))
+    for w in range(2):          # updates at 1 h and 2 h of event time: still warming up
+        assert feed_window(l, w * HOUR, HOSTS, values(dns_count=3)) == []
+    assert feed_window(l, 2 * HOUR, HOSTS, values(dns_count=3))           # at 3 h: warm-up over
+    f = learner(ThresholdStore(store.db_path + ".3"), AdaptivePolicy(bounds=WIDE_BOUNDS, feedback_only=True))
+    for w in range(5):
+        assert feed_window(f, w * HOUR, HOSTS, values(dns_count=3)) == []
 
 
 def test_a_flagged_host_is_left_out_for_one_baseline_window(store):
@@ -87,7 +108,7 @@ def test_a_flagged_host_is_left_out_for_one_baseline_window(store):
 
 def test_one_poisoning_host_cannot_move_the_threshold(store):
     """A host that stays just under the rule (never flagged) is dropped by the trim."""
-    clean, poisoned = learner(store), learner(ThresholdStore(store.db_path + ".2"))
+    clean, poisoned = learner(store, WIDE), learner(ThresholdStore(store.db_path + ".2"), WIDE)
     normal = lambda h: values(dns_avg=200.0, dns_count=4)
     attacker = lambda h: values(dns_avg=449.0, dns_count=999) if h == "10.0.0.66" else normal(h)
     for w in range(10):
@@ -119,7 +140,7 @@ def test_drift_guard_pauses_rises_and_reset_restores(store):
 
 
 def test_every_change_is_a_logged_version(store):
-    l = learner(store)
+    l = learner(store, WIDE)
     for w in range(4):
         feed_window(l, w * HOUR, HOSTS, values(dns_count=3, dns_avg=120.0, ports=2))
     rows = store.history("net")
