@@ -251,6 +251,7 @@ class ResponseAgent:
         ] | None = None,
         triage=None,
         risk: bool = False,
+        containment=None,
     ):
         """triage: an IncidentTriage (sentinelai/investigation/triage.py) or None.
 
@@ -260,7 +261,14 @@ class ResponseAgent:
 
         risk=True adds an uncertainty-aware ``risk`` block (sentinelai/response/risk.py):
         evidence confidence, potential impact and missing telemetry, kept apart from severity.
+
+        containment: a ContainmentEngine (sentinelai/response/containment.py) or None. With an
+        engine, the agent also acts after rating severity: catalogue actions on the SIMULATED
+        enforcement layer, written as ContainmentAction messages the analyst can undo. Without
+        one (the default) the agent only advises, exactly as before. Severity and the
+        recommendations are the same either way.
         """
+        self.containment = containment
         self.triage = triage
         self.risk = risk
         self._alerts = {}
@@ -270,7 +278,14 @@ class ResponseAgent:
         }
 
     def run(self, message: dict, memory) -> dict | None:
-        """Assess the latest stored update and return its Assessment."""
+        """Assess the latest stored update and return its Assessment (then contain, if enabled)."""
+        assessment = self._assess(message, memory)
+        if assessment is not None and self.containment is not None:
+            # Also on retries: the step is idempotent and finishes a run that stopped halfway.
+            self.containment.act(assessment, memory)
+        return assessment
+
+    def _assess(self, message: dict, memory) -> dict | None:
         if message.get("message_type") != "IncidentUpdate":
             raise ValueError("ResponseAgent.run requires an IncidentUpdate")
         incident_id, version = message["incident_id"], message["version"]

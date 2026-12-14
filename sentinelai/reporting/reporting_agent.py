@@ -5,6 +5,7 @@ import re
 from sentinelai.contracts.messages import validate_message
 from sentinelai.reporting import summary
 from sentinelai.reporting.traceability import EvidenceValidator
+from sentinelai.response.containment import containment_report
 
 class ReportingAgent:
     """L-4 Reporting Agent.
@@ -117,6 +118,7 @@ class ReportingAgent:
             "- Reference validation does not confirm "
             "the correctness of cybersecurity interpretations.\n"
         )
+        report += self._containment_section(memory, incident_id)
     
         path = self.output_dir / f"{request_id}.md"
         path.write_text(report, encoding="utf-8")
@@ -124,6 +126,16 @@ class ReportingAgent:
         self.reports[request_id] = path
 
         return path
+
+    @staticmethod
+    def _containment_section(memory, incident_id):
+        """Section 12 (only when the Response Agent acted): the simulated containment report."""
+        text = containment_report(memory, incident_id)
+        if not text:
+            return ""
+        body = text.split("\n", 1)[1]           # drop the stand-alone title
+        body = body.replace("\n## ", "\n### ")
+        return "\n## 12. Containment Actions (simulated)\n" + body
 
     def generate_report(
         self,
