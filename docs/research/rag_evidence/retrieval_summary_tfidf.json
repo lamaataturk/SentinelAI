@@ -1,0 +1,81 @@
+{
+  "embeddings": "tfidf",
+  "k": 8,
+  "questions": 293,
+  "corpus": {
+    "fox": {
+      "embeddings": "tfidf",
+      "documents": 458,
+      "graph_nodes": 593,
+      "graph_edges": 1630,
+      "fingerprint": "a277c1d0c0fb592c",
+      "build_s": 7.4
+    },
+    "harrison": {
+      "embeddings": "tfidf",
+      "documents": 236,
+      "graph_nodes": 340,
+      "graph_edges": 906,
+      "fingerprint": "939c01f92036c699",
+      "build_s": 4.6
+    },
+    "wardbeck": {
+      "embeddings": "tfidf",
+      "documents": 376,
+      "graph_nodes": 495,
+      "graph_edges": 1386,
+      "fingerprint": "4fcff73e4bbc8185",
+      "build_s": 3.2
+    },
+    "wheeler": {
+      "embeddings": "tfidf",
+      "documents": 333,
+      "graph_nodes": 453,
+      "graph_edges": 1260,
+      "fingerprint": "1df5e9000774dcf1",
+      "build_s": 8.4
+    },
+    "wilson": {
+      "embeddings": "tfidf",
+      "documents": 427,
+      "graph_nodes": 574,
+      "graph_edges": 1560,
+      "fingerprint": "e4f7e9cac85c6cab",
+      "build_s": 6.5
+    }
+  },
+  "by_mode": {
+    "graph": {
+      "recall": 0.689,
+      "rr": 0.594,
+      "hit": 0.795
+    },
+    "hybrid": {
+      "recall": 0.857,
+      "rr": 0.819,
+      "hit": 1.0
+    },
+    "vector": {
+      "recall": 0.805,
+      "rr": 0.419,
+      "hit": 0.805
+    }
+  },
+  "by_type_and_mode": {
+    "hosts|graph": 1.0,
+    "hosts|hybrid": 1.0,
+    "hosts|vector": 1.0,
+    "missing|graph": 0.0,
+    "missing|hybrid": 1.0,
+    "missing|vector": 1.0,
+    "other_incidents|graph": 0.453,
+    "other_incidents|hybrid": 0.264,
+    "other_incidents|vector": 0.0,
+    "severity|graph": 1.0,
+    "severity|hybrid": 1.0,
+    "severity|vector": 1.0,
+    "technique|graph": 1.0,
+    "technique|hybrid": 1.0,
+    "technique|vector": 1.0
+  }
+}

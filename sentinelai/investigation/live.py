@@ -38,7 +38,7 @@ from .correlation import CorrelationConfig, investigate
 from .incident_updates import incident_updates
 from .knowledge import DETECTION_SIGNATURE_PREFIX, EvidenceObservation
 
-FLOW_DETECTORS = {"rf", "rules", "hybrid"}
+FLOW_DETECTORS = {"rf", "rules", "hybrid", "context"}
 _CONTENT_EXCLUDED = {"message_id", "created_at", "version"}
 
 
@@ -54,8 +54,12 @@ def alert_type(alert: dict) -> tuple[str, str]:
     """(short, signature) of one Alert message, the alert type used by the correlation rules."""
     if alert["detector"] in FLOW_DETECTORS:
         rules = list(alert["rule_hits"])
-        label = " + ".join(rules) if rules else "Random Forest"
-        return "DET-" + ("+".join(rules) if rules else "RF"), DETECTION_SIGNATURE_PREFIX + label
+        if rules:
+            return "DET-" + "+".join(rules), DETECTION_SIGNATURE_PREFIX + " + ".join(rules)
+        if alert["detector"] == "context":
+            # Raised by host / DNS context only; no rule, so no technique evidence (O-1).
+            return "DET-CTX", DETECTION_SIGNATURE_PREFIX + "Context model"
+        return "DET-RF", DETECTION_SIGNATURE_PREFIX + "Random Forest"
     signature = alert.get("signature") or ""
     summary = alert.get("summary") or ""
     suffix = f": {signature}"

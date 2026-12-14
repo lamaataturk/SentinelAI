@@ -37,6 +37,7 @@ from sentinelai.contracts.messages import validate_bundle  # noqa: E402
 from sentinelai.detection.agent import DetectionAgent  # noqa: E402
 from sentinelai.detection.data import load_feature_tables  # noqa: E402
 from sentinelai.investigation import InvestigationAgent  # noqa: E402
+from sentinelai.investigation.triage import IncidentTriage  # noqa: E402
 from sentinelai.platform.metadata import set_meta  # noqa: E402
 from sentinelai.platform.orchestrator import Orchestrator  # noqa: E402
 from sentinelai.platform.shared_memory import SharedMemory  # noqa: E402
@@ -56,6 +57,14 @@ def main(argv=None):
                     help="comma-separated IPs known to be outside the network (mapper context)")
     ap.add_argument("--dns-rule-match", choices=["all", "any"], default="any",
                     help="T1048 from detector DNS rules: any (default) or all (original rule), docs/frameworks/o3-mapper.md")
+    ap.add_argument("--decision-policy", choices=["or", "and", "contextual"], default="or",
+                    help="Detection alert policy: or (default, published results), and, or contextual "
+                         "(opt-in second stage, needs --context-model; docs/research/agent_intelligence_upgrade.md)")
+    ap.add_argument("--context-model", type=Path, default=None, help="context model bundle you trained yourself")
+    ap.add_argument("--triage", action="store_true",
+                    help="attach the advisory incident triage to every Assessment (severity is unchanged)")
+    ap.add_argument("--risk", action="store_true",
+                    help="attach the uncertainty-aware risk block (evidence confidence, impact, missing telemetry)")
     args = ap.parse_args(argv)
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -72,13 +81,16 @@ def main(argv=None):
     runtime = table.drop(columns=["label", "label_raw"])          # the agents never see labels
 
     t = time.perf_counter()
-    alerts = DetectionAgent(args.model, memory).run(runtime)
+    alerts = DetectionAgent(args.model, memory, decision_policy=args.decision_policy,
+                            context_model_path=args.context_model).run(runtime)
     timing["detection_s"] = round(time.perf_counter() - t, 1)
     print(f"Detection Agent: {len(alerts):,} alerts from {len(table):,} flows ({timing['detection_s']} s)")
 
     external = [ip for ip in args.external_sources.split(",") if ip]
     reports_dir = args.out / "reports"
-    orchestrator = Orchestrator(memory, InvestigationAgent(external_sources=external, dns_rule_match=args.dns_rule_match), ResponseAgent(),
+    triage = IncidentTriage() if args.triage else None
+    orchestrator = Orchestrator(memory, InvestigationAgent(external_sources=external, dns_rule_match=args.dns_rule_match),
+                                ResponseAgent(triage=triage, risk=args.risk),
                                 ReportingAgent(reports_dir, flow_ids=flow_ids) if args.reports == "all" else None)
     t = time.perf_counter()
     result = orchestrator.run_once()
@@ -123,6 +135,12 @@ def main(argv=None):
     alerted_attack = [f for f in alerted_flows if labels[f] == 1]
     summary = {
         "features": str(args.features), "networks": networks, "dns_rule_match": args.dns_rule_match, "model": str(args.model), "database": str(db),
+        "decision_policy": args.decision_policy, "context_model": str(args.context_model) if args.context_model else None,
+        "triage": bool(args.triage),
+        "risk": bool(args.risk),
+        # External copy of the message log's hash-chain head: lets a later check detect a
+        # database whose messages AND chain were rewritten (memory.verify_chain()).
+        "audit_chain": {k: v for k, v in memory.verify_chain().items() if k in ("status", "chained", "head")},
         "flows": len(table), "attack_flows": attack_flows,
         "alerts": len(alerts), "alerts_by_detector": dict(Counter(a["detector"] for a in alerts)),
         "alerted_attack_flows": len(alerted_attack),

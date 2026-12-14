@@ -1,0 +1,11 @@
+network,policy,alerts,alerts_attack,alerts_benign,alerts_by_detector,alerts_in_open_incidents,benign_alerts_in_open_incidents,incidents_open,incidents_attack_majority,incidents_mixed,incidents_benign,alert_weighted_purity,attack_steps,attack_steps_alerted,attack_steps_in_incidents,contract_errors,detection_s,orchestration_s
+fox,or,107778,66727,41051,"{'rf': 9624, 'hybrid': 86063, 'rules': 12091}",100648,33923,35,1,1,33,0.8455,22,22,22,0,6.7,10.2
+fox,contextual,83211,71025,12186,"{'rf': 3623, 'context': 5875, 'hybrid': 72960, 'rules': 753}",81302,10294,65,1,1,63,0.9316,22,22,22,0,10.6,12.1
+harrison,or,114202,91111,23091,"{'rf': 47384, 'hybrid': 44435, 'rules': 22383}",89900,21893,15,1,0,14,0.9673,20,15,14,0,7.7,10.4
+harrison,contextual,149847,84621,65226,"{'rf': 33705, 'context': 69318, 'hybrid': 44435, 'rules': 2389}",77548,2565,63,1,1,61,0.9919,20,18,17,0,19.4,16.7
+wardbeck,or,72846,19550,53296,"{'rf': 7828, 'hybrid': 41075, 'rules': 23943}",65100,45552,28,2,2,24,0.7348,39,38,38,0,4.9,7.1
+wardbeck,contextual,35677,19383,16294,"{'rf': 1791, 'hybrid': 26455, 'context': 4495, 'rules': 2936}",30564,11188,58,3,1,54,0.7949,39,38,38,0,6.4,4.8
+wheeler,or,177966,109282,68684,"{'hybrid': 113287, 'rf': 15568, 'rules': 49111}",166320,57038,23,1,2,20,0.868,15,8,8,0,10.4,16.5
+wheeler,contextual,145479,112488,32991,"{'hybrid': 108346, 'rf': 6544, 'context': 7871, 'rules': 22718}",138799,26471,52,1,2,49,0.8597,15,15,15,0,19.8,20.6
+wilson,or,139684,54968,84716,"{'rf': 2795, 'hybrid': 56036, 'rules': 80853}",137453,82582,32,1,1,30,0.8298,14,13,12,0,9.0,15.1
+wilson,contextual,151088,61279,89809,"{'rf': 2567, 'hybrid': 55944, 'context': 38051, 'rules': 54526}",117599,56880,54,1,1,52,0.8067,14,14,12,0,20.0,19.6

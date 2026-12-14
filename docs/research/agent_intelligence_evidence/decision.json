@@ -1,0 +1,22 @@
+{
+  "written_before_test": true,
+  "primary_feature_set": "full",
+  "threshold": 0.35,
+  "fingerprint": "028635d247ee545f",
+  "adoption_rule": "adopt as an opt-in alert policy if, on the test networks, F1 is above Hybrid OR's and recall is at least RF-only recall minus 0.01; the default policy is never changed here",
+  "validation": {
+    "approach": "context[full]",
+    "threshold": 0.35,
+    "precision": 0.5315480774927425,
+    "recall": 0.47761511844556825,
+    "f1": 0.503140421713773,
+    "false_positive_rate": 0.029312108900026692,
+    "accuracy": 0.9385867323774767,
+    "tn": 261845,
+    "fp": 7907,
+    "fn": 9813,
+    "tp": 8972,
+    "pr_auc": 0.5124791630836466,
+    "brier": 0.03917715415451273
+  }
+}

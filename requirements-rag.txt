@@ -1,0 +1,15 @@
+# Optional: the RAG analyst assistant (sentinelai/assistant). Same versions as course Labs 5.1 / 5.2.
+#   pip install -r requirements.txt -r requirements-rag.txt
+# Runtime settings (environment variables):
+#   GROQ_API_KEY                 enables written answers (otherwise: cited evidence extracts)
+#   SENTINELAI_ASSISTANT_MODEL   default openai/gpt-oss-120b (as in the labs)
+#   SENTINELAI_EMBEDDINGS        hf (default, all-MiniLM-L6-v2) or tfidf (offline)
+#   SENTINELAI_LANGSMITH=1 + LANGSMITH_API_KEY (+ LANGSMITH_ENDPOINT, LANGSMITH_PROJECT)   opt-in tracing
+langchain==1.4.4
+langchain-groq==1.1.3
+langsmith==0.14.7
+sentence-transformers==5.7.0
+chromadb==1.5.9
+langchain-chroma==1.1.0
+langchain-huggingface==1.2.3
+networkx>=3.2

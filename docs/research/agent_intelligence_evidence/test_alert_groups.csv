@@ -1,0 +1,5 @@
+hybrid_or_group,hybrid_fp,context_fp,hybrid_tp,context_tp
+rule-only alert (no RF),184165,79408,4216,3914
+RF-only alert,30163,8871,53036,39359
+RF and rule,56510,24240,284386,283900
+not alerted by Hybrid OR,0,103987,0,21623

@@ -8,7 +8,7 @@ import streamlit as st
 from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.views.common import fetch, system
 
-METHODS = {"rf": "Random Forest", "rules": "rules", "hybrid": "both", "ids": "IDS"}
+METHODS = {"rf": "Random Forest", "rules": "rules", "hybrid": "both", "ids": "IDS", "context": "host context"}
 
 
 def _severity_chart(distribution: dict) -> alt.Chart:

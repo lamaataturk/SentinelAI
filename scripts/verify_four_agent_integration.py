@@ -191,7 +191,14 @@ def main(argv=None):
         cm = SharedMemory(str(copy))
         n0 = len(cm.read())
         t = time.perf_counter()
-        again = DetectionAgent(a.model, cm).run(table.drop(columns=["label", "label_raw"]))
+        # Restart with the alert policy the run used (all3_live_summary.json); older runs
+        # have no such entry and used the default "or" policy.
+        summary_path = Path(a.run) / "all3_live_summary.json"
+        run_summary = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+        policy = run_summary.get("decision_policy") or "or"
+        context_model = run_summary.get("context_model") if policy == "contextual" else None
+        again = DetectionAgent(a.model, cm, decision_policy=policy, context_model_path=context_model).run(
+            table.drop(columns=["label", "label_raw"]))
         orch = Orchestrator(cm, InvestigationAgent(), ResponseAgent(), None)
         res = orch.run_once()
         timing["idempotent_rerun_s"] = round(time.perf_counter() - t, 1)

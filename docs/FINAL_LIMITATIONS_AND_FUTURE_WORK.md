@@ -54,6 +54,10 @@ Recommendation from the evidence: keep `any`. Under `all` the technique could ne
 
 23,104 of harrison's alerted exfiltration flows are filtered as routine, because they look like its regular DNS (`investigation_agent_evaluation.md` §4). Changing the routine filter would change every network's incidents. Documented; not changed.
 
+### 3.4a Contextual alert policy (Detection owner)
+
+`--decision-policy contextual` (opt-in since 13 Dec): +10 attack steps reach an incident and benign alerts inside incidents fall 55%, but F1 stays below RF-only, harrison regresses, exfiltration recall drops to 0.845 and incidents double (`docs/research/agent_intelligence_upgrade.md` §8). Default unchanged.
+
 ### 3.4 Commit and push (team)
 
 All work is uncommitted on `reem/phase4-integration` (see `FINAL_VALIDATION_CHECKLIST.md`). The team decides what to commit and when to merge.

@@ -181,9 +181,62 @@ class ReportingAgent:
         for reason in assessment["severity_reasons"]:
             lines.append(f"- {reason} {assessment_ref}")
 
+        lines.extend(self._triage_section(assessment, assessment_ref))
+        lines.extend(self._risk_section(assessment, assessment_ref))
+
         return "\n".join(self._closing_sections(
             lines, incident, assessment, missing_alerts, incident_ref, assessment_ref
         )) + "\n"
+
+    @staticmethod
+    def _triage_section(assessment, assessment_ref):
+        """Advisory triage (optional): facts, model estimates and hypotheses kept apart."""
+        triage = assessment.get("triage")
+        if not triage:
+            return []
+        label = {"observed_fact": "Observed fact", "model_estimate": "Model estimate",
+                 "hypothesis": "Hypothesis (to check)"}
+        lines = [
+            "",
+            "### Triage priority (model estimate, not a verdict)",
+            "",
+            f"- Priority: P{triage['priority']} ({triage['assessment'].replace('_', ' ')}); "
+            f"severity above is unchanged by it. {assessment_ref}",
+        ]
+        share = triage.get("expected_attack_share")
+        if share:
+            lines.append(
+                f"- Model estimate: expected attack share {share['estimate']:.0%} "
+                f"(90% interval {share['low']:.0%}-{share['high']:.0%}) over "
+                f"{triage['alerts_estimated']:,} of {triage['alerts']:,} alerts. {assessment_ref}")
+        for reason in triage.get("reasons", []):
+            refs = ", ".join(reason.get("evidence_refs", [])[:3])
+            lines.append(f"- {label.get(reason['kind'], reason['kind'])}: {reason['text']} "
+                         f"(evidence: {refs}) {assessment_ref}")
+        for note in triage.get("limitations", []):
+            lines.append(f"- Limitation: {note} {assessment_ref}")
+        return lines
+
+    @staticmethod
+    def _risk_section(assessment, assessment_ref):
+        """Uncertainty-aware risk (optional): evidence confidence, potential impact, missing telemetry."""
+        risk = assessment.get("risk")
+        if not risk:
+            return []
+        label = {"observed_fact": "Observed fact", "model_estimate": "Model estimate",
+                 "hypothesis": "Hypothesis (to check)"}
+        lines = [
+            "",
+            "### Risk assessment (evidence-based, separate from severity)",
+            "",
+            f"- Category: {risk['category'].replace('_', ' ')}; evidence confidence {risk['evidence_confidence']}; "
+            f"potential impact {risk['potential_impact']}. Severity above is unchanged by it. {assessment_ref}",
+        ]
+        for reason in risk.get("reasons", []):
+            refs = ", ".join(reason.get("evidence_refs", [])[:3])
+            lines.append(f"- {label.get(reason['kind'], reason['kind'])}: {reason['text']} "
+                         f"(evidence: {refs}) {assessment_ref}")
+        return lines
 
     @staticmethod
     def _detailed_sections(alerts):

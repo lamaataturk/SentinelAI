@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from sentinelai.contracts.messages import DETECTORS, IDS_SOURCES
 from sentinelai.platform.config import Settings
 from sentinelai.platform.reviews import DECISIONS, MAX_ANALYST_LENGTH, MAX_COMMENT_LENGTH, ReviewError
-from sentinelai.platform.service import Conflict, NotFound, PlatformService
+from sentinelai.platform.service import AssistantUnavailable, Conflict, NotFound, PlatformService
 
 log = logging.getLogger("sentinelai.api")
 
@@ -74,6 +74,11 @@ class ReportIn(BaseModel):
     assessment_id: str = Field(pattern=ASSESSMENT_ID)
 
 
+class AskIn(BaseModel):
+    incident_id: str = Field(pattern=INCIDENT_ID)
+    question: str = Field(min_length=1, max_length=500)
+
+
 class Health(BaseModel):
     status: str
     api_version: str
@@ -106,6 +111,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def _conflict(_: Request, exc: Conflict):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
+    @app.exception_handler(AssistantUnavailable)
+    async def _assistant_unavailable(_: Request, exc: AssistantUnavailable):
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
     @app.exception_handler(ReviewError)
     async def _review_error(_: Request, exc: ReviewError):
         return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
@@ -129,6 +138,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/system", tags=["system"])
     def system():
         return service.system_status()
+
+    @app.get("/api/assistant/status", tags=["assistant"])
+    def assistant_status():
+        return service.assistant_status()
+
+    @app.post("/api/assistant/ask", tags=["assistant"])
+    def assistant_ask(body: AskIn):
+        """Retrieval-augmented answer about one incident: cited, verified in code, advisory only.
+        Reads the database; writes nothing to it."""
+        return service.ask_assistant(body.incident_id, body.question)
+
+    @app.get("/api/audit", tags=["system"])
+    def audit():
+        """Tamper-evidence check of the agents' message log (hash chain, read-only)."""
+        return service.audit_chain()
 
     @app.get("/api/stats", tags=["dashboard"])
     def stats():

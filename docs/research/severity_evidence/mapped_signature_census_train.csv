@@ -1,0 +1,11 @@
+signature,alerts,share_in_attack_phase,technique_kind
+AMiner: High entropy in DNS domain.,34,0.0,alternative_exfiltration_suspected
+AMiner: New characters in DNS domain.,125,0.072,alternative_exfiltration_suspected
+AMiner: New user_cmd parameter combination in Audit logs.,5,0.6,interpreter_suspected
+Suricata: Alert - ET SCAN Behavioral Unusual Port 445 traffic Potential Scan or Infection,2,0.0,active_scanning_suspected
+Suricata: Alert - ET SCAN Possible Nmap User-Agent Observed,27,1.0,active_scanning_suspected
+Wazuh: Common web attack.,4,1.0,public_app_exploit_suspected
+Wazuh: First time user executed sudo.,1,1.0,sudo_abuse_suspected
+Wazuh: Multiple web server 400 error codes from same source ip.,918,1.0,active_scanning_suspected
+Wazuh: Successful sudo to ROOT executed.,4,1.0,sudo_abuse_suspected
+Wazuh: sshd: insecure connection attempt (scan).,11,1.0,active_scanning_suspected

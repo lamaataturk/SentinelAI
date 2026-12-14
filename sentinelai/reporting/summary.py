@@ -29,8 +29,9 @@ EVIDENCE_COLUMNS = ["alert_id", "first_seen", "last_seen", "detector", "producer
 
 def alert_type(alert: dict) -> str:
     """The alert's type as an analyst reads it (detector + rules, or the IDS signature)."""
-    if alert["detector"] in ("rf", "rules", "hybrid"):
-        return "Detection Agent: " + (" + ".join(alert["rule_hits"]) or "Random Forest score")
+    if alert["detector"] in ("rf", "rules", "hybrid", "context"):
+        fallback = "Context model score" if alert["detector"] == "context" else "Random Forest score"
+        return "Detection Agent: " + (" + ".join(alert["rule_hits"]) or fallback)
     return alert.get("signature") or alert.get("summary") or alert["detector"]
 
 

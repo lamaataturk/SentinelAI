@@ -1,0 +1,52 @@
+{
+ "fox": {
+  "ids_alerts": 473104,
+  "usable_ip": 1.0,
+  "ip_seen_in_netflow": 1.0,
+  "by_source": {
+   "aminer": 1.0,
+   "suricata": 1.0,
+   "wazuh": 1.0
+  }
+ },
+ "harrison": {
+  "ids_alerts": 593948,
+  "usable_ip": 1.0,
+  "ip_seen_in_netflow": 1.0,
+  "by_source": {
+   "aminer": 1.0,
+   "suricata": 1.0,
+   "wazuh": 1.0
+  }
+ },
+ "wardbeck": {
+  "ids_alerts": 91257,
+  "usable_ip": 1.0,
+  "ip_seen_in_netflow": 0.9208,
+  "by_source": {
+   "aminer": 0.9853,
+   "suricata": 1.0,
+   "wazuh": 0.8872
+  }
+ },
+ "wheeler": {
+  "ids_alerts": 616161,
+  "usable_ip": 1.0,
+  "ip_seen_in_netflow": 1.0,
+  "by_source": {
+   "aminer": 1.0,
+   "suricata": 1.0,
+   "wazuh": 1.0
+  }
+ },
+ "wilson": {
+  "ids_alerts": 634246,
+  "usable_ip": 1.0,
+  "ip_seen_in_netflow": 1.0,
+  "by_source": {
+   "aminer": 1.0,
+   "suricata": 1.0,
+   "wazuh": 1.0
+  }
+ }
+}

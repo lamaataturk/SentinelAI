@@ -11,8 +11,9 @@ from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.views.common import client, fetch, system
 from sentinelai.dashboard.client import ApiError
 
-DETECTORS = ["All", "hybrid", "rf", "rules", "ids"]
-METHOD_NAMES = {"hybrid": "Random Forest + rule", "rf": "Random Forest", "rules": "Rule", "ids": "IDS"}
+DETECTORS = ["All", "hybrid", "rf", "rules", "context", "ids"]
+METHOD_NAMES = {"hybrid": "Random Forest + rule", "rf": "Random Forest", "rules": "Rule", "ids": "IDS",
+                "context": "Host context (second stage)"}
 SEVERITIES = ["All", "Critical", "High", "Medium", "Low", "Not in an incident"]
 PAGE_SIZE = 100
 
@@ -214,12 +215,23 @@ def alert_detail(alert_id: str, key_prefix: str = "al") -> None:
             st.markdown("**Rule hits**")
             theme.html_block("".join(theme.chip(r) for r in alert["rule_hits"])
                              or "<span class='sx-muted'>none recorded</span>")
+            context = alert.get("context")
+            if context:
+                st.markdown("**Host context (second stage)**")
+                theme.html_block(theme.badge(f"Context score: {theme.fmt_score(context['score'])} "
+                                             f"(alerts at ≥ {context['threshold']:.2f})", "#A78BFA"))
+                for f in context.get("factors", []):
+                    direction = "raised" if f["effect"] > 0 else "lowered"
+                    theme.html_block(f"<div class='sx-tl-text'>• {theme.esc(f['description'])} = "
+                                     f"{f['value']:g} {direction} the score by {abs(f['effect']):.2f}</div>")
+                st.caption("Calibrated on the validation network; past-only context of the source host. "
+                           "It explains the model's score, not the attack.")
             st.markdown("**Evidence references**")
             theme.html_block("".join(theme.ref_chip(e) for e in alert["evidence"]))
             st.markdown("**Part of incident(s)**")
             if alert["incident_ids"]:
                 for inc in alert["incident_ids"]:
-                    if st.button(f"Open {inc}", key=f"{key_prefix}-open-{inc}"):
+                    if st.button(f"Continue to incident · {inc}", key=f"{key_prefix}-open-{inc}"):
                         nav.go("incidents", incident_id=inc)
             else:
                 st.caption("Not linked to any incident (latest versions).")
