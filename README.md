@@ -40,6 +40,7 @@ Flows come from `data/raw/ait/downloads/<network>_netflows.zip` (exact times) or
 | Adaptive rules | thresholds follow clean per-host baselines and analyst feedback, inside hard bounds and step limits, never learning from flagged flows; every change is a logged version; reset on the dashboard. The RF is not retrained | `sentinelai/detection/adaptive.py`, `docs/specs/2_detection_agent.md` |
 | Event-driven agents | a dispatcher woken by every new message carries it through Investigation, Response and Reporting without waiting for a batch | `sentinelai/platform/live.py` |
 | Containment | after severity (unchanged policy), catalogue actions per severity and technique on the simulated layer; undo / confirm by the analyst; a short containment report per incident | `sentinelai/response/containment.py`, `docs/specs/4_response_agent.md` |
+| Low → higher | Low incidents with a supported technique are watched (non-disruptive); an analyst who checked the real log confirms the technique (dashboard, API or `scripts/apply_reviewed_evidence.py`), the incident is re-investigated and re-rated by the unchanged policy, and containment escalates | `sentinelai/platform/review_escalation.py` |
 | Timing | event, ingest, detection, alert, incident, assessment, containment and report times; latency per incident with mean, p50, p95 | `sentinelai/platform/timing.py` |
 
 Disable parts with `--no-adaptive` or `--no-containment`. Critical assets: `--asset-inventory inventory.json` (`{"fox": {"ip:192.168.x.y": "critical"}}`).
@@ -233,6 +234,8 @@ All responses are JSON. Lists are `{"items": [...], "total": n}`. Errors are `{"
 | GET | `/api/containment?incident_id=`, `/api/incidents/{id}/containment` | Simulated containment actions with status and history, mock firewall rules, blocklist, pages; the incident's containment report |
 | POST | `/api/containment/{action_id}/undo`, `/approve` | Undo an action / confirm a held one on the simulated layer (201, 404, 409) |
 | GET | `/api/timing` | Stage latencies: summary (mean, p50, p95, max), per incident, definitions, slide table |
+| GET | `/api/incidents/{id}/review-options` | Techniques of the incident with the alerts they cite, current severity, whether a confirmation can make each strong |
+| POST | `/api/incidents/{id}/evidence` | `{"alert_id", "technique_id", "evidence_ref": "raw_log:…", "stage_evidence_ref", "analyst"}`: analyst-verified evidence; re-investigates and re-rates the incident (201, 404, 409 fixture incident, 422) |
 
 Options for large incidents (a real AIT incident can hold 50,000+ alerts); without them the responses are unchanged:
 
@@ -331,7 +334,7 @@ All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_l
 * In live mode the Investigation Agent re-investigates all alerts of the network on each wake-up and the Reporting Agent validates the whole database for each report (37 s on full fox), so incident and report latency grow with the number of stored alerts. See `docs/evaluation/live_latency.md`.
 * Adaptive rules never go below the tuned thresholds (decision of 14 Dec 2026): with lower floors the baseline only added false alerts on santos, shaw, russellmitchell and fox (`docs/evaluation/adaptive_rules.md`). On AIT the adaptive and fixed thresholds therefore give the same alerts unless an analyst rejects alerts.
 * Replay from the archive, not the feature file: the feature file rounds start times to the millisecond, which changes the window features of 43% of fox's 18 Jan flows.
-* Containment follows the unchanged severity policy, so on the AIT test networks (all incidents Low from detector evidence) it is `log_only` until reviewed evidence raises a severity.
+* Containment follows the unchanged severity policy, so on the AIT test networks (all incidents Low from detector evidence) it only logs and watches until an analyst confirms evidence; then the incident is re-rated and containment escalates (`docs/specs/4_response_agent.md`, "From Low to higher").
 
 ## Testing
 
@@ -358,6 +361,7 @@ All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_l
 | `test_timing.py` | 5 | Latency calculations from known timestamps, percentiles, `run_live.py` end to end |
 | `test_live_api.py`, `test_live_dashboard.py` | 9 + 7 | New endpoints; the four new pages, Undo and Reset buttons |
 | `test_feature_correlation.py` | 2 | Correlation matrices, sampling, output files |
+| `test_review_escalation.py` | 6 | Low → Medium with reviewed evidence, containment escalation, pick-up by a running dispatcher, API, why a scan stays weak |
 | others | rest | Data pipeline, detection, investigation, frameworks and Response Agent (teammates) |
 
 ## Folders

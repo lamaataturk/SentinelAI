@@ -83,13 +83,31 @@ Actions are cumulative: a higher severity also takes the actions of the lower on
 | Severity | Action | Target | When | Catalogue rule |
 |---|---|---|---|---|
 | Low | `log_only` | none | always | `CONTAIN-LOW-LOG` |
+| Low | `raise_monitoring` | hosts and sources named by an evidence-backed technique | at least one technique with weak or strong support (non-disruptive) | `CONTAIN-LOW-WATCH` |
 | Medium | `raise_monitoring` | affected host (dst of T1190 / T1505.003 / T1059 / T1548.003 alerts, src of T1048 alerts; else the incident's most frequent source) | always | `CONTAIN-MEDIUM-MONITOR-HOST` |
 | Medium | `rate_limit_dns` | src of the T1048 alerts | T1048 supported | `CONTAIN-MEDIUM-RATE-LIMIT-DNS` |
 | High | `block_ip` | src of the T1595 / T1190 alerts (never the affected host itself) | T1595 or T1190 supported | `CONTAIN-HIGH-BLOCK-SOURCE` |
 | High | `isolate_host` | affected host | post-exploitation technique (T1505.003, T1059, T1548.003, T1048) supported, or no source to block | `CONTAIN-HIGH-ISOLATE-HOST` |
 | Critical | `isolate_host` + `alert_immediately` | affected host; page the on-call analyst | always (plus `block_ip` as for High) | `CONTAIN-CRITICAL-ISOLATE-HOST`, `CONTAIN-CRITICAL-PAGE` |
 
-At most three targets per action type. On the five AIT test networks every incident is rated Low from detector evidence alone (README, known limitations), so live containment there is `log_only` until analyst-reviewed evidence raises a severity.
+At most three targets per action type.
+
+### From Low to higher: reviewed evidence
+
+On the AIT test networks every incident is rated Low from detector evidence alone, because detector alerts only ever give *weak* technique support. The policy stays evidence-based and unchanged; two things now happen for Low incidents:
+
+1. **Watch.** A Low incident with an evidence-backed technique also gets `CONTAIN-LOW-WATCH`: full-detail monitoring of the hosts and sources the technique names, so the evidence needed to decide is collected. Nothing is blocked, isolated or slowed.
+2. **Confirm.** After checking the real log behind an alert, the analyst confirms the technique on the dashboard (*Containment* page → pick the incident → *Raise the severity with reviewed evidence*), with `POST /api/incidents/{id}/evidence`, or with `scripts/apply_reviewed_evidence.py`, naming that log as a `raw_log:` reference (and optionally a second, independent log for the Kill Chain stage). It is stored as an analyst-verified `EvidenceObservation` (`sentinelai/platform/review_escalation.py`), the route the O-3 mapper already uses for strong support. The Investigation Agent re-investigates the network, the technique becomes strong, a new incident version is written, this unchanged policy re-rates it, and containment escalates by itself. A running replay picks the evidence up on its next wake-up (≤ 0.5 s); for a finished run the API or the script applies it at once.
+
+| Confirmed | New severity (policy unchanged) | Containment added |
+|---|---|---|
+| One technique (e.g. T1048 with the DNS server log) | Medium, `SEV-STRONG-EVIDENCE` | monitoring of the host, DNS rate limit (T1048) |
+| Three linked stages including Actions on Objectives (e.g. T1190 + exploitation log, T1059 + command log, T1048 + egress log) | High, `SEV-MULTISTAGE-OBJECTIVE` | block the source, isolate the host |
+| Exploitation of an asset marked `critical`, with an `ExploitationConfirmation` | Critical | isolate (after the analyst confirms) and page |
+
+A scan (T1595) only becomes strong when its source is declared outside the network (`--external-sources`); a confirmed scan from an internal or undeclared source stays weak by design, and the dashboard says so.
+
+Shown on a copy of the fox replay (14 Dec 2026), with references labelled `DEMO-not-reviewed` because nobody looked at the logs: confirming T1048 on one DNS alert of the main incident `inc-fox-77b7075fdda3` (54,334 alerts) wrote version 120, rated **Medium** (`SEV-STRONG-EVIDENCE`) instead of Low, and the containment step added monitoring and a DNS rate limit for `172.17.130.196`, in 50 s (re-investigation of 56,788 alerts and the report). `tests/test_review_escalation.py` checks the same path on synthetic flows.
 
 ### Simulated enforcement layer
 
