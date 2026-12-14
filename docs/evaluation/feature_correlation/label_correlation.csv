@@ -1,0 +1,12 @@
+feature,pearson_r,spearman_rho,abs_spearman_rank
+duration_s,-0.026983,-0.584484,1
+packets,-0.013946,-0.475957,2
+bytes,-0.01567,-0.443476,3
+win5_conn_count,0.667479,0.362297,4
+bytes_per_packet,-0.276013,-0.358123,5
+win5_distinct_dst_hosts,0.655651,0.316463,6
+win5_dns_count,0.194411,0.211453,7
+win5_distinct_dst_ports,0.528931,0.210196,8
+dst_port,0.118991,-0.094591,9
+win5_dns_avg_bytes,0.043133,0.088925,10
+protocol,-0.035708,-0.035708,11

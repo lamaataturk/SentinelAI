@@ -1,0 +1,10 @@
+feature_a,feature_b,pearson,spearman
+bytes,packets,0.9609,0.9426
+bytes,bytes_per_packet,0.1218,0.9079
+duration_s,packets,0.0294,0.8383
+win5_distinct_dst_ports,win5_distinct_dst_hosts,0.4343,0.8149
+duration_s,bytes,0.0221,0.7895
+win5_distinct_dst_ports,win5_dns_count,0.3685,0.7715
+dst_port,protocol,-0.0658,-0.7561
+packets,bytes_per_packet,0.0891,0.7482
+win5_conn_count,win5_distinct_dst_hosts,0.9898,0.7462

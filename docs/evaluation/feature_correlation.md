@@ -1,6 +1,6 @@
 # Feature correlation of the 11 model features
 
-**Script:** `scripts/feature_correlation.py` · **Output:** `docs/evaluation/feature_correlation/` · **Added:** 14 Dec 2026 (Omar)
+**Script:** `scripts/feature_correlation.py` · **Output:** `docs/evaluation/feature_correlation/` · **Added and measured:** 14 Dec 2026 (Omar)
 
 ## How to regenerate
 
@@ -23,7 +23,34 @@ The script reads every `features_<network>.csv.gz` in `data/processed` (or the n
 
 The sample size, the rows per network and the attack share are printed on every heatmap and in `results.md`, so a slide never shows a matrix without saying what it was computed on. Labels are read for this offline analysis only; no agent reads them.
 
-> **Status of the numbers.** The real feature files are not in the repository (`data/processed/` is git-ignored) and could not be downloaded in the environment where this script was written, so the result files for the AIT networks have to be generated with the command above on a machine that has them. The script was checked on SYNTHETIC flows (`--synthetic`); those numbers describe the synthetic generator, not AIT, and are not committed. Everything below that is a statement about the data is phrased as what to check in `results.md`; the parts about construction and about Random Forests hold regardless of the data.
+**Measured on 14 Dec 2026** on all 8 AIT feature files: 200,000 rows sampled uniformly from 3,464,390 (seed 42; rows per network and the attack share of 17.7% are in `sample_info.json`), with the deployed `malak_random_forest.joblib` for importance. The numbers below come from `docs/evaluation/feature_correlation/results.md`.
+
+## Results on the AIT feature files
+
+**Strongly correlated pairs** (|r| ≥ 0.7 by Pearson or Spearman):
+
+| Pair | Pearson | Spearman | Reading |
+|---|---:|---:|---|
+| bytes – packets | 0.961 | 0.943 | near-duplicates: strong on both measures |
+| bytes – bytes_per_packet | 0.122 | 0.908 | strong in rank only: a few huge flows break the linear link |
+| duration_s – packets | 0.029 | 0.838 | strong in rank only: very long idle connections dominate Pearson |
+| win5_distinct_dst_ports – win5_distinct_dst_hosts | 0.434 | 0.815 | busy hosts contact more ports and more hosts |
+| duration_s – bytes | 0.022 | 0.789 | as duration – packets |
+| win5_distinct_dst_ports – win5_dns_count | 0.368 | 0.771 | hosts that are active in a window also send more DNS |
+| dst_port – protocol | -0.066 | -0.756 | UDP flows go to low service ports (53, 123), TCP to more varied ports |
+| packets – bytes_per_packet | 0.089 | 0.748 | rank only |
+| win5_conn_count – win5_distinct_dst_hosts | 0.990 | 0.746 | almost linear at the extremes (host discovery, one connection per host) |
+
+**Correlation with the label** (Spearman, strongest first): `duration_s` −0.58, `packets` −0.48, `bytes` −0.44, `win5_conn_count` +0.36, `bytes_per_packet` −0.36, `win5_distinct_dst_hosts` +0.32, `win5_dns_count` +0.21, `win5_distinct_dst_ports` +0.21, `dst_port` −0.09, `win5_dns_avg_bytes` +0.09, `protocol` −0.04. Attack flows are short and small (scan probes, commands) and come from hosts with many recent connections. By Pearson, the window counts are the strongest (`win5_conn_count` 0.67, `win5_distinct_dst_hosts` 0.66, `win5_distinct_dst_ports` 0.53), because the scans push them to extreme values.
+
+**Random Forest impurity importance** (deployed model): `duration_s` 0.279, `bytes_per_packet` 0.181, `packets` 0.135, `bytes` 0.127, `win5_conn_count` 0.107, `win5_dns_avg_bytes` 0.073, `dst_port` 0.036, `win5_distinct_dst_hosts` 0.029, `win5_distinct_dst_ports` 0.013, `protocol` 0.011, `win5_dns_count` 0.009. By group: size and shape 0.72, scanning 0.15, DNS 0.08, service 0.05.
+
+What this shows:
+
+* **The size group is internally redundant but carries most of the model.** `bytes` and `packets` are near-duplicates (0.96 / 0.94), and the forest splits its importance between them (0.13 each). Both stay: `bytes_per_packet`, the ratio of the two, is the second most important feature and the only one of the three that separates many small packets (probes, commands) from bulk transfers.
+* **`win5_dns_avg_bytes` is the clearest case of a feature that correlation would wrongly drop.** Its correlation with the label over all flows is almost zero (Spearman 0.09, Pearson 0.04), yet it is the sixth most important feature (0.073) and the feature behind `R-DNS-LARGE-QUERY`. DNS exfiltration is a small share of all attack flows, so a whole-dataset correlation cannot see it; the forest uses it for exactly that attack.
+* **`win5_distinct_dst_ports` and `win5_dns_count` have low impurity importance** (0.013, 0.009) because they are correlated with `win5_conn_count` and `win5_distinct_dst_hosts`, which the forest prefers. They are still read directly by `R-MANY-PORTS-5MIN` and `R-DNS-VOLUME-HIGH`, so they stay in the table for the rules and for the alert evidence even where the forest barely needs them.
+* **Pearson and Spearman disagree strongly for the size features** (for example duration – packets 0.03 vs 0.84). The distributions have extreme tails, so the rank measure is the one to read; the disagreement is itself evidence of the long tails, not of independence.
 
 ## Why Pearson and Spearman
 
@@ -33,13 +60,13 @@ Most of the 11 features are counts or sizes with long right tails (a few flows m
 
 Some correlation is built into the definitions in `sentinelai/data/features.py`, so it is expected before any data is seen:
 
-* **`bytes`, `packets`, `bytes_per_packet`.** `bytes_per_packet = bytes / packets`. Larger flows have more packets, so `bytes` and `packets` rise together; `bytes_per_packet` is derived from both. Expect a strong positive `bytes`–`packets` correlation and a weaker, partly positive `bytes`–`bytes_per_packet` one.
-* **`duration_s` with `bytes` and `packets`.** Longer connections usually carry more data, but long idle connections and short bulk transfers break the link, so expect a moderate correlation.
-* **`protocol` with the size features.** UDP (17) flows in AIT are mostly DNS, NTP and mDNS (small, one or two packets); TCP (6) carries web, mail and file traffic. The protocol therefore correlates negatively with size.
-* **`win5_conn_count` with `win5_distinct_dst_ports` and `win5_distinct_dst_hosts`.** A host cannot contact more distinct ports or hosts than it opens connections, so the counts are bounded by `win5_conn_count`. During a port scan, connections and distinct ports grow together (one connection per port), which can make their Pearson correlation very high even when their rank correlation over normal traffic is only moderate.
+* **`bytes`, `packets`, `bytes_per_packet`.** `bytes_per_packet = bytes / packets`. Larger flows have more packets, so `bytes` and `packets` rise together; `bytes_per_packet` is derived from both. On AIT: `bytes`–`packets` 0.94 and `bytes`–`bytes_per_packet` 0.91 (Spearman).
+* **`duration_s` with `bytes` and `packets`.** Longer connections usually carry more data, but long idle connections and short bulk transfers break the link, so the link is strong in rank (Spearman 0.79–0.84) but almost absent in Pearson (0.02–0.03).
+* **`protocol` with the size features.** UDP (17) flows in AIT are mostly DNS, NTP and mDNS (small, one or two packets); TCP (6) carries web, mail and file traffic. The protocol therefore correlates negatively with size (Spearman −0.48 to −0.56).
+* **`win5_conn_count` with `win5_distinct_dst_ports` and `win5_distinct_dst_hosts`.** A host cannot contact more distinct ports or hosts than it opens connections, so the counts are bounded by `win5_conn_count`. During a port scan, connections and distinct ports grow together (one connection per port), which can make their Pearson correlation very high even when their rank correlation over normal traffic is only moderate (on AIT: `win5_conn_count`–`win5_distinct_dst_hosts` Pearson 0.99, Spearman 0.75).
 * **`win5_dns_count` with `win5_dns_avg_bytes`.** `win5_dns_avg_bytes` is 0 whenever `win5_dns_count` is 0 (no DNS in the window), so the two share every zero row. That alone produces a positive correlation over all flows, independent of how large DNS flows are.
 
-Check `strong_pairs.csv` for which of these reach |r| ≥ 0.7 on the real files.
+`win5_dns_count`–`win5_dns_avg_bytes` reach Spearman 0.67 on AIT; the other measured pairs are in the results table above.
 
 ## What correlated features mean for a Random Forest
 
@@ -61,7 +88,7 @@ The feature contract (`sentinelai/contracts/features.py`, `docs/contracts/featur
 
 Read together with `results.md`:
 
-1. **Label correlation** (`label_correlation.csv`) shows which single features move with attacks. The scanning group should correlate with the label wherever scans make up a large part of a network's attack flows; `results.md` shows whether they do. A feature with a near-zero label correlation can still be important: the DNS exfiltration is a small share of all flows, so `win5_dns_avg_bytes` can have a weak overall correlation with the label and still be the only feature that finds that attack. Correlation with the label is a one-feature, whole-dataset measure; the forest uses combinations.
+1. **Label correlation** (`label_correlation.csv`) shows which single features move with attacks. On AIT the scanning group does (`win5_conn_count` Pearson 0.67), and the strongest rank correlation is the size group with a negative sign (attack flows are short and small). A feature with a near-zero label correlation can still be important: `win5_dns_avg_bytes` has Spearman 0.09 with the label and is still the sixth most important feature, because the DNS exfiltration it finds is a small share of all flows. Correlation with the label is a one-feature, whole-dataset measure; the forest uses combinations.
 2. **RF importance** (`rf_importance.csv`) shows which features the deployed model actually splits on. Compare it per group, as above.
 3. **Per-attack reasoning** (table above) explains why a feature with a low overall correlation or importance is kept: it covers an attack the others miss.
 
