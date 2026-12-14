@@ -221,5 +221,40 @@
     "requires_confirmation": false,
     "analyst": null,
     "responds_to": null
+  },
+  {
+    "message_id": "contain-0007",
+    "message_type": "ContainmentAction",
+    "schema_version": "1.0",
+    "created_at": "2026-01-10T08:07:12Z",
+    "producer": "response_agent",
+    "evidence_refs": [
+      "incident:inc-0002",
+      "assessment:assess-0002",
+      "alert:alert-0009"
+    ],
+    "network": "fixture-net",
+    "incident_id": "inc-0002",
+    "incident_version": 1,
+    "assessment_id": "assess-0002",
+    "action_id": "act-8f28cf602431b834",
+    "action": "raise_monitoring",
+    "operation": "apply",
+    "target": {
+      "kind": "host",
+      "value": "10.0.1.5"
+    },
+    "severity": "Low",
+    "catalogue_rule": "CONTAIN-LOW-WATCH",
+    "technique_ids": [
+      "T1595"
+    ],
+    "reason": "Severity Low (SEV-SINGLE-WEAK): 10.0.1.5 is named by T1595 (weak support); watch it so the evidence needed to confirm or dismiss the incident is collected.",
+    "undo": "Undo removes the simulated rule for 10.0.1.5. Dashboard: Containment page, action act-8f28cf602431b834, button Undo; API: POST /api/containment/act-8f28cf602431b834/undo. Only simulated tables change.",
+    "simulated": true,
+    "reversible": true,
+    "requires_confirmation": false,
+    "analyst": null,
+    "responds_to": null
   }
 ]

@@ -12,14 +12,16 @@ TUNED = {"R-MANY-PORTS-5MIN": 10.0, "R-DNS-VOLUME-HIGH": 1000.0, "R-DNS-LARGE-QU
 
 def test_containment_list_shows_the_simulated_layer(api):
     body = api.get("/api/containment").json()
-    assert body["total"] == 5 and "Simulated" in body["note"]
-    by_action = {i["action"]: i for i in body["items"]}
+    assert body["total"] == 6 and "Simulated" in body["note"]
+    by_action = {i["action"]: i for i in body["items"] if i["incident_id"] == "inc-0001"}
     assert by_action["isolate_host"]["status"] == "undone"              # reverted in the fixtures
     assert by_action["block_ip"]["status"] == "active"
     assert [b["ip"] for b in body["blocklist"]] == ["203.0.113.66"]
     assert all(r["rule_text"].startswith("SIMULATED") for r in body["firewall_rules"])
+    watch = next(i for i in body["items"] if i["catalogue_rule"] == "CONTAIN-LOW-WATCH")
+    assert watch["target"]["value"] == "10.0.1.5" and watch["status"] == "active"
     assert not any(r["rule_kind"] == "isolate" for r in body["firewall_rules"])
-    assert api.get("/api/system").json()["simulated_containment_actions"] == 6
+    assert api.get("/api/system").json()["simulated_containment_actions"] == 7
 
 
 def test_incident_containment_report(api):

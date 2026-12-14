@@ -285,6 +285,10 @@ def make_containment():
         contain(6, 7.2, "inc-0002", 1, "assess-0002", "Low", "log_only", "none", None, "CONTAIN-LOW-LOG", [],
                 ["alert:alert-0009"], "Severity Low (SEV-SINGLE-WEAK): low severity is logged for review only; "
                 "no enforcement."),
+        contain(7, 7.2, "inc-0002", 1, "assess-0002", "Low", "raise_monitoring", "host", MONITOR, "CONTAIN-LOW-WATCH",
+                ["T1595"], ["alert:alert-0009"],
+                f"Severity Low (SEV-SINGLE-WEAK): {MONITOR} is named by T1595 (weak support); watch it so the "
+                "evidence needed to confirm or dismiss the incident is collected."),
     ]
 
 

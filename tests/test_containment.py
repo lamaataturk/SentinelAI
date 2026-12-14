@@ -78,10 +78,21 @@ def test_act_is_idempotent(memory, enforcement):
     assert len(enforcement.firewall_rules()) == 4
 
 
-def test_low_severity_only_logs(memory, enforcement):
-    written = ContainmentEngine(enforcement).act(_assessment(memory, "assess-0002"), memory)
+def test_low_severity_without_technique_only_logs(memory, enforcement):
+    written = ContainmentEngine(enforcement).act(_assessment(memory, "assess-0003"), memory)
     assert [(m["action"], m["target"]["kind"]) for m in written] == [("log_only", "none")]
     assert enforcement.firewall_rules() == [] and enforcement.blocklist() == []
+
+
+def test_low_severity_with_a_technique_logs_and_watches(memory, enforcement):
+    """inc-0002: one weak T1595 alert from the monitoring host -> log and watch, nothing disruptive."""
+    written = ContainmentEngine(enforcement).act(_assessment(memory, "assess-0002"), memory)
+    assert [(m["action"], m["target"]["value"], m["catalogue_rule"]) for m in written] == [
+        ("log_only", None, "CONTAIN-LOW-LOG"), ("raise_monitoring", "10.0.1.5", "CONTAIN-LOW-WATCH")]
+    watch = written[1]
+    assert watch["technique_ids"] == ["T1595"] and "alert:alert-0009" in watch["evidence_refs"]
+    assert [r["rule_kind"] for r in enforcement.firewall_rules()] == ["monitor"]
+    assert enforcement.blocklist() == []
 
 
 def test_outdated_assessment_does_not_act(memory, enforcement):

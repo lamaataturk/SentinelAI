@@ -10,6 +10,8 @@ simulated and reversible.
 Catalogue (cumulative: a higher severity also takes the actions of the lower ones):
 
     Low       log_only                      CONTAIN-LOW-LOG
+              raise_monitoring  (hosts / sources named by an evidence-backed technique)
+                                                    CONTAIN-LOW-WATCH (non-disruptive)
     Medium    raise_monitoring  (affected host)     CONTAIN-MEDIUM-MONITOR-HOST
               rate_limit_dns    (T1048 host)        CONTAIN-MEDIUM-RATE-LIMIT-DNS (only with T1048)
     High      block_ip          (attacking source)  CONTAIN-HIGH-BLOCK-SOURCE     (T1595 / T1190 source)
@@ -177,6 +179,17 @@ class ContainmentEngine:
         if rank == 0:
             add("log_only", None, "CONTAIN-LOW-LOG",
                 "low severity is logged for review only; no enforcement.", [], any_refs)
+            # Low with at least one evidence-backed technique: watch (non-disruptive) the
+            # hosts and sources the techniques name, so the evidence an analyst needs to raise
+            # the severity is collected. Nothing is blocked, isolated or slowed.
+            watch = list(dict.fromkeys(hosts + sources))[: self.max_targets]
+            for target in watch:
+                techs = [t for t in (host_techs + source_techs) if t in supported]
+                refs = sorted(set((host_refs if target in hosts else []) + (source_refs if target in sources else [])))
+                add("raise_monitoring", target, "CONTAIN-LOW-WATCH",
+                    f"{target} is named by {', '.join(dict.fromkeys(techs))} (weak support); watch it so the "
+                    "evidence needed to confirm or dismiss the incident is collected.",
+                    list(dict.fromkeys(techs)), refs[:MAX_REFS] or any_refs)
             return planned
 
         monitor = hosts or main_host

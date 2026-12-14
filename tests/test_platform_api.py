@@ -21,7 +21,7 @@ def test_health(api):
 def test_system_status_labels_demo_data(api):
     body = api.get("/api/system").json()
     assert body["is_demo_data"] is True
-    assert body["messages_stored"] == 28
+    assert body["messages_stored"] == 29
     assert body["flow_evidence_loaded"] and body["flow_ids_available"] == 32
     assert body["actions_executed_automatically"] is False
     assert body["warnings"] == []
@@ -344,7 +344,7 @@ def test_report_for_outdated_assessment_is_refused(demo_settings):
 def test_validation_integration(api):
     v = api.get("/api/validation").json()
     assert v["valid"] is True and v["errors"] == []
-    assert v["messages_checked"] == 28 and v["flow_references_checked"] is True
+    assert v["messages_checked"] == 29 and v["flow_references_checked"] is True
     assert v["scope"] == "entire database" and v["rule_definitions_verified"] is False
     assert any("does not show that an attack happened" in t for t in v["limitations"])
 
