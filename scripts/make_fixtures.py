@@ -16,6 +16,7 @@ Run:  python scripts/make_fixtures.py
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import random
 from datetime import datetime, timedelta, timezone
@@ -240,6 +241,53 @@ def make_report_requests():
             rr(2, "inc-0002", "assess-0002", 8.0, "analyst", "Analyst asked for a report")]
 
 
+# ----------------------------------------------------------------- containment (14 Dec 2026)
+def action_id(inc, action, target):
+    """Same formula as sentinelai.response.containment.action_id_for()."""
+    return "act-" + hashlib.sha256(f"{inc}|{action}|{target or '-'}".encode()).hexdigest()[:16]
+
+
+def contain(n, minute, inc, version, assess, severity, action, kind, target, rule, techniques, refs, reason,
+            operation="apply", producer="response_agent", analyst=None, responds_to=None):
+    aid = action_id(inc, action, target)
+    undo = (f"Undo removes the simulated rule for {target or 'this incident'}. Dashboard: Containment page, "
+            f"action {aid}, button Undo; API: POST /api/containment/{aid}/undo. Only simulated tables change.")
+    base_refs = ([f"containment:{responds_to}"] if responds_to else []) + [f"incident:{inc}", f"assessment:{assess}"]
+    return {**env(f"contain-{n:04d}", "ContainmentAction", minute, producer, base_refs + refs),
+            "network": NET, "incident_id": inc, "incident_version": version, "assessment_id": assess,
+            "action_id": aid, "action": action, "operation": operation,
+            "target": {"kind": kind, "value": target}, "severity": severity, "catalogue_rule": rule,
+            "technique_ids": techniques, "reason": reason, "undo": undo, "simulated": True, "reversible": True,
+            "requires_confirmation": False, "analyst": analyst, "responds_to": responds_to}
+
+
+def make_containment():
+    high = ("inc-0001", 2, "assess-0001", "High")
+    sev = "Severity High (SEV-MULTISTAGE-OBJECTIVE): "
+    return [
+        contain(1, 47.2, *high, "raise_monitoring", "host", WEB, "CONTAIN-MEDIUM-MONITOR-HOST",
+                ["T1048", "T1190", "T1505.003", "T1059"], ["alert:alert-0003", "alert:alert-0005", "alert:alert-0007"],
+                sev + f"{WEB} is the affected host; record its traffic in full detail."),
+        contain(2, 47.2, *high, "rate_limit_dns", "host", WEB, "CONTAIN-MEDIUM-RATE-LIMIT-DNS", ["T1048"],
+                ["alert:alert-0007", "alert:alert-0008"],
+                sev + f"possible exfiltration over DNS (T1048) from {WEB}; slow its DNS traffic."),
+        contain(3, 47.2, *high, "block_ip", "ip", ATTACKER, "CONTAIN-HIGH-BLOCK-SOURCE", ["T1595", "T1190"],
+                ["alert:alert-0001", "alert:alert-0002", "alert:alert-0003"],
+                sev + f"{ATTACKER} is the source of T1595, T1190 activity; block it at the perimeter."),
+        contain(4, 47.2, *high, "isolate_host", "host", WEB, "CONTAIN-HIGH-ISOLATE-HOST",
+                ["T1505.003", "T1059", "T1048"], ["alert:alert-0005", "alert:alert-0006", "alert:alert-0007"],
+                sev + f"{WEB} shows post-exploitation activity (T1505.003, T1059, T1048); isolate it."),
+        contain(5, 60.0, *high, "isolate_host", "host", WEB, "CONTAIN-HIGH-ISOLATE-HOST",
+                ["T1505.003", "T1059", "T1048"], [],
+                "Lama undid isolate_host on 10.0.1.20. Comment: the shop must stay online; monitoring and the "
+                "DNS rate limit are enough while the web logs are reviewed.",
+                operation="revert", producer="analyst", analyst="Lama", responds_to="contain-0004"),
+        contain(6, 7.2, "inc-0002", 1, "assess-0002", "Low", "log_only", "none", None, "CONTAIN-LOW-LOG", [],
+                ["alert:alert-0009"], "Severity Low (SEV-SINGLE-WEAK): low severity is logged for review only; "
+                "no enforcement."),
+    ]
+
+
 def main():
     OUT.mkdir(exist_ok=True)
     flows, f = make_flows()
@@ -253,6 +301,7 @@ def main():
         "incident_updates.json": make_incidents(),
         "assessments.json": make_assessments(),
         "report_requests.json": make_report_requests(),
+        "containment_actions.json": make_containment(),
     }
     for name, data in files.items():
         (OUT / name).write_text(json.dumps(data, indent=2) + "\n")

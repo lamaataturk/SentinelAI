@@ -27,6 +27,7 @@ def messages():
         "incident_updates.json",
         "assessments.json",
         "report_requests.json",
+        "containment_actions.json",
     ):
         result.extend(
             json.loads((FIX / name).read_text(encoding="utf-8"))

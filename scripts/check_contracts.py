@@ -26,7 +26,8 @@ from sentinelai.contracts.features import validate_feature_frame  # noqa: E402
 from sentinelai.contracts.messages import validate_bundle  # noqa: E402
 
 FIXTURES = ROOT / "fixtures"
-DEFAULT_MESSAGES = ["alerts.json", "incident_updates.json", "assessments.json", "report_requests.json"]
+DEFAULT_MESSAGES = ["alerts.json", "incident_updates.json", "assessments.json", "report_requests.json",
+                    "containment_actions.json"]
 
 
 def load_messages(paths, sqlite_path=None):

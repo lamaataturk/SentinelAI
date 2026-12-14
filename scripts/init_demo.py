@@ -29,9 +29,11 @@ from sentinelai.platform.metadata import get_meta, message_count, set_meta, utc_
 from sentinelai.platform.reviews import ReviewStore  # noqa: E402
 from sentinelai.platform.shared_memory import SharedMemory  # noqa: E402
 from sentinelai.reporting.reporting_agent import ReportingAgent  # noqa: E402
+from sentinelai.response.enforcement import SimulatedEnforcement  # noqa: E402
 from sentinelai.reporting.traceability import EvidenceValidator  # noqa: E402
 
-FIXTURE_FILES = ("alerts.json", "incident_updates.json", "assessments.json", "report_requests.json")
+FIXTURE_FILES = ("alerts.json", "incident_updates.json", "assessments.json", "report_requests.json",
+                 "containment_actions.json")
 
 
 class InitError(RuntimeError):
@@ -80,6 +82,9 @@ def initialise(db_path: Path, reports_dir: Path, fixtures_dir: Path = FIXTURES_D
             memory.write(message)
             added += 1
     log(f"Fixture messages: {added} added, {skipped} already present")
+    # The simulated enforcement layer is a projection of the ContainmentAction messages.
+    applied = SimulatedEnforcement(str(db_path)).rebuild(memory)
+    log(f"Simulated containment layer: {applied} action message(s) applied (nothing real is changed)")
 
     flow_ids = load_flow_ids(fixtures_dir / "features_sample.csv")
     log(f"Flow IDs available for evidence checks: {len(flow_ids or ())}")
