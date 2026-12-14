@@ -26,6 +26,7 @@ Turn AIT Netflow records into the feature table in `docs/contracts/feature_contr
 - Same test networks as the Investigation Agent: `test_split_matches_the_investigation_agent`
 - Output passes `validate_feature_frame()`: `test_output_follows_the_team_contract`, and every `scripts/build_features.py` run
 - Same code for training and runtime: `test_runtime_equals_batch`
+- Live replay (14 Dec 2026): the streaming Detection Agent feeds flows one at a time through the same `FlowFeatureExtractor`, and its window features equal `compute_features()` on the same flows (`tests/test_streaming.py`, two networks, many same-millisecond ties). Replaying from the feature file instead of the archive rounds start times to the millisecond, so ties can differ; `scripts/run_live.py` counts any difference against the feature file and reports it in `live_summary.json`
 
 ## Results to report
 | Network | Flows | Attack flows | Split |

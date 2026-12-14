@@ -12,6 +12,7 @@ Hand-made, invented data that tells one small story. Build and test your part ag
 | `incident_updates.json` | 5 updates: `inc-0001` v1 and v2 (attack), plus 3 single-alert incidents | Omar (O-4 severity), Lama (L-4 report) |
 | `assessments.json` | 4 Assessments (1 High, 3 Low) with advice-only recommendations | Lama (L-4, L-6 dashboard) |
 | `report_requests.json` | 2 ReportRequests | Lama (L-4) |
+| `containment_actions.json` | 6 ContainmentActions (14 Dec 2026): for `inc-0001` (High) monitoring and a DNS rate limit on `10.0.1.20`, a block of `203.0.113.66`, isolation of `10.0.1.20` and the analyst's undo of that isolation; for `inc-0002` (Low) log only. Simulated layer only | Omar (containment), Lama (dashboard) |
 
 Things worth testing against:
 - **`inc-0001` has two versions.** Agents must use the latest one, and the Assessment says which version it judged.

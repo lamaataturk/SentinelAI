@@ -52,7 +52,7 @@ DNS_RULES = {"R-DNS-VOLUME-HIGH", "R-DNS-LARGE-QUERY"}
 DEFAULT_BOUNDS = {
     "R-MANY-PORTS-5MIN": (5.0, 25.0),        # AIT service scans touch hundreds of ports
     "R-DNS-VOLUME-HIGH": (300.0, 1500.0),    # the tuned 1000 keeps this rule quiet on purpose
-    "R-DNS-LARGE-QUERY": (350.0, 540.0),     # AIT exfiltration averages 397-550 bytes
+    "R-DNS-LARGE-QUERY": (350.0, 540.0),     # tuned 450 + 20%; above some exfiltration averages (459, 495): team decision
 }
 
 SCHEMA = """
