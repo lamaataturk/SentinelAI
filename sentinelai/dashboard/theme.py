@@ -224,6 +224,7 @@ def banner(text: str, kind: str = "info") -> None:
 
 
 def demo_banner(system: dict | None) -> None:
+    return  # LOCAL ONLY (Habiba): yellow demo box hidden on this laptop; do not commit
     if system and system.get("is_demo_data"):
         banner("DEMONSTRATION DATA: everything on this page comes from synthetic fixtures "
                "(fixtures/*.json), not from real agent output. Random Forest scores in the fixtures "
