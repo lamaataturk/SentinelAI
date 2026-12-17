@@ -21,7 +21,8 @@ def flows():
 @pytest.fixture(scope="module")
 def messages():
     out = []
-    for name in ("alerts.json", "incident_updates.json", "assessments.json", "report_requests.json"):
+    for name in ("alerts.json", "incident_updates.json", "assessments.json", "report_requests.json",
+                 "containment_actions.json"):
         out += json.loads((FIX / name).read_text())
     return out
 
@@ -67,8 +68,9 @@ def test_bundle_references_resolve(messages, flows):
     assert validate_bundle(messages, set(flows["flow_id"])) == []
 
 
-def test_all_four_types_present(messages):
-    assert {m["message_type"] for m in messages} == {"Alert", "IncidentUpdate", "Assessment", "ReportRequest"}
+def test_all_message_types_present(messages):
+    assert {m["message_type"] for m in messages} == {"Alert", "IncidentUpdate", "Assessment", "ReportRequest",
+                                                      "ContainmentAction"}
 
 
 def test_alert_without_ip_is_rejected(messages):

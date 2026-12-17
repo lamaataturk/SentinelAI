@@ -7,6 +7,10 @@ memory (Lama's SQLite store) and read the ones they need:
     Investigation Agent  --IncidentUpdate-->  shared memory
     Response Agent       --Assessment-->      shared memory
     Orchestrator/analyst --ReportRequest-->   shared memory -> Reporting Agent
+    Response Agent/analyst --ContainmentAction--> shared memory (simulated layer)
+
+ContainmentAction (added 14 Dec 2026, v1.0-compatible: older bundles without it stay
+valid) records an action on the SIMULATED enforcement layer, never a real network change.
 
 Every message is a plain JSON object with a common envelope plus a payload.
 validate_message() checks one message; validate_bundle() checks that all
@@ -21,13 +25,14 @@ from datetime import datetime
 
 SCHEMA_VERSION = "1.0"
 
-MESSAGE_TYPES = ("Alert", "IncidentUpdate", "Assessment", "ReportRequest")
+MESSAGE_TYPES = ("Alert", "IncidentUpdate", "Assessment", "ReportRequest", "ContainmentAction")
 
 PRODUCERS = {
     "Alert": {"detection_agent", "ait_ids_loader"},
     "IncidentUpdate": {"investigation_agent"},
     "Assessment": {"response_agent"},
     "ReportRequest": {"orchestrator", "analyst"},
+    "ContainmentAction": {"response_agent", "analyst"},
 }
 
 ID_PREFIX = {
@@ -35,10 +40,20 @@ ID_PREFIX = {
     "IncidentUpdate": "incupd-",
     "Assessment": "assess-",
     "ReportRequest": "repreq-",
+    "ContainmentAction": "contain-",
 }
 
 # Evidence references are "<kind>:<id>", e.g. "flow:f-000123", "alert:alert-0001".
-EVIDENCE_KINDS = {"flow", "alert", "incident", "assessment", "rule", "raw_log", "technique"}
+# "containment" (14 Dec 2026) cites a ContainmentAction message, e.g. from its undo.
+EVIDENCE_KINDS = {"flow", "alert", "incident", "assessment", "rule", "raw_log", "technique", "containment"}
+
+# Containment (simulated enforcement layer only; sentinelai/response/containment.py).
+CONTAINMENT_ACTIONS = ("log_only", "raise_monitoring", "rate_limit_dns", "block_ip", "isolate_host",
+                       "alert_immediately")
+# apply = the action is in force on the simulated layer; hold = waiting for the analyst's
+# confirmation (critical asset); revert = undone by the analyst (or a held action declined).
+CONTAINMENT_OPERATIONS = ("apply", "hold", "revert")
+CONTAINMENT_TARGET_KINDS = ("host", "ip", "none")
 
 DETECTORS = {"rf", "rules", "hybrid", "ids", "context"}  # ids = Wazuh/Suricata/AMiner (AIT-ADS)
 # Detection Agent detectors (flow alerts). "context": raised only by the contextual second
@@ -151,6 +166,25 @@ def _validate_alert(m, e, w):
                 e.append(f"{w}: context.model must name the model version")
             if not isinstance(context.get("factors", []), list):
                 e.append(f"{w}: context.factors must be a list")
+    # Optional (v1.0-compatible, 14 Dec 2026): which rule-threshold version was in force
+    # when this alert was raised (adaptive rules, sentinelai/detection/adaptive.py).
+    rules = m.get("rules")
+    if rules is not None:
+        if not isinstance(rules, dict):
+            e.append(f"{w}: rules must be an object or null")
+        else:
+            version = rules.get("version")
+            if type(version) is not int or version < 1:
+                e.append(f"{w}: rules.version must be a positive integer")
+            if not isinstance(rules.get("set_id"), str) or not rules.get("set_id"):
+                e.append(f"{w}: rules.set_id must name the threshold set")
+            for key in ("thresholds", "values"):
+                block = rules.get(key)
+                if not isinstance(block, dict) or not all(
+                        isinstance(v, (int, float)) and not isinstance(v, bool) for v in block.values()):
+                    e.append(f"{w}: rules.{key} must map names to numbers")
+            if not isinstance(rules.get("adaptive"), bool):
+                e.append(f"{w}: rules.adaptive must be true or false")
     if not m["evidence_refs"]:
         e.append(f"{w}: an alert must cite at least one flow, raw_log or rule")
 
@@ -243,11 +277,76 @@ def _validate_report_request(m, e, w):
         e.append(f"{w}: format must be markdown or html")
 
 
+def _validate_containment(m, e, w):
+    _require(m, ("network", "incident_id", "incident_version", "assessment_id", "action_id", "action", "operation",
+                 "target", "severity", "catalogue_rule", "technique_ids", "reason", "undo", "simulated",
+                 "reversible", "requires_confirmation", "analyst", "responds_to"), e, w)
+    if e:
+        return
+    if not str(m["incident_id"]).startswith("inc-"):
+        e.append(f"{w}: incident_id must start with 'inc-'")
+    if type(m["incident_version"]) is not int or m["incident_version"] < 1:
+        e.append(f"{w}: incident_version must be a positive integer")
+    if not str(m["assessment_id"]).startswith("assess-"):
+        e.append(f"{w}: assessment_id must start with 'assess-'")
+    if not isinstance(m["action_id"], str) or not m["action_id"].startswith("act-"):
+        e.append(f"{w}: action_id must start with 'act-'")
+    if m["action"] not in CONTAINMENT_ACTIONS:
+        e.append(f"{w}: action must be one of {CONTAINMENT_ACTIONS}")
+    if m["operation"] not in CONTAINMENT_OPERATIONS:
+        e.append(f"{w}: operation must be one of {CONTAINMENT_OPERATIONS}")
+    if m["severity"] not in SEVERITIES:
+        e.append(f"{w}: severity must be one of {SEVERITIES}")
+    # Never a real network change, and every action can be undone.
+    if m["simulated"] is not True:
+        e.append(f"{w}: containment is simulated only (simulated must be true)")
+    if m["reversible"] is not True:
+        e.append(f"{w}: every containment action must be reversible")
+    if not isinstance(m["requires_confirmation"], bool):
+        e.append(f"{w}: requires_confirmation must be true or false")
+    for k in ("reason", "undo", "catalogue_rule"):
+        if not isinstance(m[k], str) or not m[k].strip():
+            e.append(f"{w}: {k} must be a non-empty text")
+    if not isinstance(m["technique_ids"], list) or not all(_TECHNIQUE_RE.match(str(t)) for t in m["technique_ids"]):
+        e.append(f"{w}: technique_ids must be a list of ATT&CK ids")
+    target = m["target"]
+    if not isinstance(target, dict) or target.get("kind") not in CONTAINMENT_TARGET_KINDS:
+        e.append(f"{w}: target.kind must be one of {CONTAINMENT_TARGET_KINDS}")
+    elif target["kind"] == "none":
+        if target.get("value") is not None:
+            e.append(f"{w}: target.value must be null when target.kind is none")
+    elif not _is_ip(target.get("value")):
+        e.append(f"{w}: target.value must be an IP address")
+    refs = m["evidence_refs"] if isinstance(m["evidence_refs"], list) else []
+    if m["operation"] in ("apply", "hold") and m["producer"] == "response_agent":
+        # The automatic step must say which assessment and which observations it acted on.
+        if f"assessment:{m['assessment_id']}" not in refs:
+            e.append(f"{w}: an automatic action must cite its assessment")
+        if not any(str(r).split(":", 1)[0] in ("alert", "flow", "raw_log") for r in refs):
+            e.append(f"{w}: an automatic action must cite at least one alert, flow or raw log")
+    if m["operation"] == "hold" and m["requires_confirmation"] is not True:
+        e.append(f"{w}: a held action must require confirmation")
+    if m["producer"] == "analyst":
+        if m["operation"] == "hold":
+            e.append(f"{w}: only the Response Agent holds an action for confirmation")
+        if not isinstance(m["responds_to"], str) or not m["responds_to"].startswith("contain-"):
+            e.append(f"{w}: an analyst action must name the action message it undoes or confirms (responds_to)")
+        elif f"containment:{m['responds_to']}" not in refs:
+            e.append(f"{w}: an analyst action must cite containment:{m['responds_to']}")
+        if not isinstance(m["analyst"], str):
+            e.append(f"{w}: analyst must be a text label (may be empty)")
+    elif m["operation"] == "revert":
+        e.append(f"{w}: only an analyst can revert an action")
+    elif m["responds_to"] is not None or m["analyst"] is not None:
+        e.append(f"{w}: responds_to and analyst are null on Response Agent actions")
+
+
 _VALIDATORS = {
     "Alert": _validate_alert,
     "IncidentUpdate": _validate_incident,
     "Assessment": _validate_assessment,
     "ReportRequest": _validate_report_request,
+    "ContainmentAction": _validate_containment,
 }
 
 
@@ -292,7 +391,9 @@ def validate_bundle(messages: list[dict], flow_ids: set[str] | None = None) -> l
             incidents.setdefault(m["incident_id"], set()).add(m["version"])
     assessments = {m["message_id"]: m for m in messages if m.get("message_type") == "Assessment"}
 
-    known = {"alert": alerts, "incident": set(incidents), "assessment": set(assessments)}
+    containments = {m["message_id"]: m for m in messages if m.get("message_type") == "ContainmentAction"}
+    known = {"alert": alerts, "incident": set(incidents), "assessment": set(assessments),
+             "containment": set(containments)}
     if flow_ids is not None:
         known["flow"] = flow_ids
 
@@ -325,4 +426,18 @@ def validate_bundle(messages: list[dict], flow_ids: set[str] | None = None) -> l
                 errors.append(f"{w}: assessment {m['assessment_id']} not found")
             elif a["incident_id"] != m["incident_id"]:
                 errors.append(f"{w}: assessment is for a different incident")
+        if m.get("message_type") == "ContainmentAction":
+            a = assessments.get(m["assessment_id"])
+            if a is None:
+                errors.append(f"{w}: assessment {m['assessment_id']} not found")
+            elif (a["incident_id"], a["incident_version"]) != (m["incident_id"], m["incident_version"]):
+                errors.append(f"{w}: assessment is for a different incident or version")
+            elif a["severity"] != m["severity"] and m["producer"] == "response_agent":
+                errors.append(f"{w}: severity differs from its assessment")
+            if m["responds_to"] is not None:
+                earlier = containments.get(m["responds_to"])
+                if earlier is None:
+                    errors.append(f"{w}: containment {m['responds_to']} not found")
+                elif earlier["action_id"] != m["action_id"]:
+                    errors.append(f"{w}: responds to a different action")
     return errors

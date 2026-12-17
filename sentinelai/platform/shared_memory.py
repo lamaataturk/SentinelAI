@@ -180,6 +180,23 @@ class SharedMemory:
                 for row in conn.execute(query, params)
             ]
 
+    def read_since(self, after_rowid: int = 0, limit: int | None = None):
+        """(rowid, message) of every message stored after a rowid, in insertion order.
+
+        Added for the event-driven live dispatcher: it keeps the last rowid it has seen
+        and reads only what is new, instead of every message on every wake-up.
+        """
+        query = "SELECT rowid, body FROM messages WHERE rowid > ? ORDER BY rowid"
+        params = (int(after_rowid),)
+        if limit is not None:
+            query += " LIMIT ?"
+            params += (int(limit),)
+        conn = self._read_connection()
+        if conn is None:
+            return []
+        with closing(conn):
+            return [(row[0], json.loads(row[1])) for row in conn.execute(query, params)]
+
     def message_ids(self, message_type):
         """IDs of every stored message of one type (no message bodies are parsed)."""
         if message_type not in MESSAGE_TYPES:

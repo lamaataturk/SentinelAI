@@ -31,6 +31,7 @@ from sentinelai.investigation.workflow import investigate_incident
 from sentinelai.platform.config import ROOT, Settings, load_flow_ids
 from sentinelai.platform.insights import Insights
 from sentinelai.platform.metadata import all_meta, message_count
+from sentinelai.platform.operations import Operations
 from sentinelai.platform.reviews import ReviewStore, recommendation_fingerprint, recommendation_ref
 from sentinelai.platform.shared_memory import SharedMemory
 from sentinelai.reporting.reporting_agent import ReportingAgent
@@ -124,6 +125,7 @@ class PlatformService:
         self.reviews = ReviewStore(str(settings.db_path))
         self.validator = EvidenceValidator()
         self.insights = Insights(self)
+        self.operations = Operations(self)
 
     # ------------------------------------------------------------ helpers
     @cached_property
@@ -284,7 +286,10 @@ class PlatformService:
             "initialised_at": meta.get("initialised_at"),
             "schema_version": SCHEMA_VERSION,
             "authentication": "none (local prototype; analyst names are self-reported)",
+            # No real system is ever changed. Since 14 Dec 2026 the Response Agent can act on the
+            # SIMULATED enforcement layer (ContainmentAction messages); those are counted here.
             "actions_executed_automatically": False,
+            "simulated_containment_actions": len(self.memory.message_ids("ContainmentAction")),
             "warnings": warnings,
         }
 

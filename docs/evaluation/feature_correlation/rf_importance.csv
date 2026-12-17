@@ -1,0 +1,12 @@
+feature,importance
+duration_s,0.279259
+bytes_per_packet,0.180996
+packets,0.134595
+bytes,0.127078
+win5_conn_count,0.107383
+win5_dns_avg_bytes,0.073056
+dst_port,0.036167
+win5_distinct_dst_hosts,0.029316
+win5_distinct_dst_ports,0.012672
+protocol,0.010732
+win5_dns_count,0.008746

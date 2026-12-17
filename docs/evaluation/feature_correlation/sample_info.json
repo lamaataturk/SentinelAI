@@ -1,0 +1,29 @@
+{
+  "rows_read": 3464390,
+  "sample_size": 200000,
+  "sampled": true,
+  "seed": 42,
+  "method": "uniform random rows over all networks (pandas.DataFrame.sample)",
+  "rows_per_network": {
+    "fox": 20321,
+    "harrison": 25254,
+    "russellmitchell": 21740,
+    "santos": 16935,
+    "shaw": 25968,
+    "wardbeck": 22570,
+    "wheeler": 31018,
+    "wilson": 36194
+  },
+  "attack_share": 0.1773,
+  "files": [
+    "data/processed/features_fox.csv.gz",
+    "data/processed/features_harrison.csv.gz",
+    "data/processed/features_russellmitchell.csv.gz",
+    "data/processed/features_santos.csv.gz",
+    "data/processed/features_shaw.csv.gz",
+    "data/processed/features_wardbeck.csv.gz",
+    "data/processed/features_wheeler.csv.gz",
+    "data/processed/features_wilson.csv.gz"
+  ],
+  "constant_in_sample": []
+}

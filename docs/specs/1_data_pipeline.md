@@ -26,6 +26,7 @@ Turn AIT Netflow records into the feature table in `docs/contracts/feature_contr
 - Same test networks as the Investigation Agent: `test_split_matches_the_investigation_agent`
 - Output passes `validate_feature_frame()`: `test_output_follows_the_team_contract`, and every `scripts/build_features.py` run
 - Same code for training and runtime: `test_runtime_equals_batch`
+- Live replay (14 Dec 2026): the streaming Detection Agent feeds flows one at a time through the same `FlowFeatureExtractor`, and its window features equal `compute_features()` on the same flows (`tests/test_streaming.py`, two networks, many same-millisecond ties). Replaying from the feature file instead of the archive rounds start times to the millisecond, so ties can differ; `scripts/run_live.py` counts any difference against the feature file and reports it in `live_summary.json`. Measured on fox (14 Dec 2026): 351,546 of 351,908 records have sub-millisecond start times; from the feature file 42,819 of the 99,965 flows of 18 Jan get different window features (146,255 fox flows share a rounded start millisecond with another flow of the same host), from the archive none do. Replay from the archive (`--source zip`, the default when the archive exists).
 
 ## Results to report
 | Network | Flows | Attack flows | Split |

@@ -4,7 +4,9 @@ A hybrid Random Forest + four-agent prototype for cyber threat detection and exp
 
 Team: Reem Abubakr · Habiba Hashem · Omar Akram · Lama Hassan · Malak Elaidi
 
-SentinelAI is an **academic, defensive decision-support prototype**. It suggests; a human decides. It never blocks traffic, changes a firewall or carries out any recommendation by itself.
+SentinelAI is an **academic, defensive decision-support prototype**. It never changes a real network: it never blocks real traffic, changes a real firewall or carries out a recommendation by itself.
+
+**Changed on 14 Dec 2026:** the system was advice only. Now, after the Response Agent rates an incident's severity, it also **acts automatically on a simulated enforcement layer** (a containment table, mock firewall and mock blocklist in the shared-memory file), with human override: every action is reversible, logged with its reason and evidence, undoable on the dashboard, and isolating a critical asset waits for the analyst. Recommendations are still advice that a human approves or rejects. See [Live mode](#live-mode-replay-adaptive-rules-containment-timing).
 
 ---
 
@@ -17,6 +19,33 @@ python scripts/run_platform.py --network fox
 ```
 
 Any test network works (fox, harrison, wardbeck, wheeler, wilson). This is live mode on that network's real agent output, with `flow:` references checked against its feature file; no demo banner is shown. Stop any running copy first: the launcher refuses ports that are already in use.
+
+## Live mode: replay, adaptive rules, containment, timing
+
+Added 14 Dec 2026. **The AIT data are recorded Netflow records, not packets.** Live mode *replays* those recorded flows as a stream: one record at a time, in start-time order, with its event timestamp, at real speed or a speed-up. It is not live packet capture.
+
+```
+python scripts/run_live.py --network fox --speed 60          # one hour of capture per minute
+python scripts/run_live.py --network fox --speed 60 --start 2022-01-18T00:00Z --end 2022-01-19T00:00Z
+python scripts/run_live.py --synthetic --speed 600           # SYNTHETIC flows, no data needed
+python scripts/run_platform.py --network fox --runs outputs/live_stream   # watch it (second terminal)
+```
+
+Flows come from `data/raw/ait/downloads/<network>_netflows.zip` (exact times) or, if absent, `data/processed/features_<network>.csv.gz`; the model from `--model` (default `outputs/malak_random_forest.joblib`). Output in `outputs/live_stream/<network>/`: `sentinelai_live.db`, `reports/` (incident and containment reports), `live_summary.json`, `latency_results.md`.
+
+| Step | What happens | Code |
+|---|---|---|
+| Replay | `FlowReplayer` emits recorded flows in start-time order at `--speed` (1 = real time, 60, `max`) | `sentinelai/streaming/replay.py` |
+| Detection, per flow | window features computed incrementally with the past-only `FlowFeatureExtractor` (identical to the batch build, tested), RF score, rules with the thresholds in force; the alert is written at once and records the rule version | `sentinelai/detection/stream.py` |
+| Adaptive rules | thresholds follow clean per-host baselines and analyst feedback, inside hard bounds and step limits, never learning from flagged flows; every change is a logged version; reset on the dashboard. The RF is not retrained | `sentinelai/detection/adaptive.py`, `docs/specs/2_detection_agent.md` |
+| Event-driven agents | a dispatcher woken by every new message carries it through Investigation, Response and Reporting without waiting for a batch | `sentinelai/platform/live.py` |
+| Containment | after severity (unchanged policy), catalogue actions per severity and technique on the simulated layer; undo / confirm by the analyst; a short containment report per incident | `sentinelai/response/containment.py`, `docs/specs/4_response_agent.md` |
+| Low → higher | Low incidents with a supported technique are watched (non-disruptive); an analyst who checked the real log confirms the technique (dashboard, API or `scripts/apply_reviewed_evidence.py`), the incident is re-investigated and re-rated by the unchanged policy, and containment escalates | `sentinelai/platform/review_escalation.py` |
+| Timing | event, ingest, detection, alert, incident, assessment, containment and report times; latency per incident with mean, p50, p95 | `sentinelai/platform/timing.py` |
+
+Disable parts with `--no-adaptive` or `--no-containment`. Critical assets: `--asset-inventory inventory.json` (`{"fox": {"ip:192.168.x.y": "critical"}}`).
+
+Feature correlation of the 11 model features (Pearson, Spearman, label, heatmaps): `python scripts/feature_correlation.py --model outputs/malak_random_forest.joblib`, explained in `docs/evaluation/feature_correlation.md`.
 
 ## Quick start (demo with fixtures)
 
@@ -79,7 +108,8 @@ python scripts/lono_model_selection.py   # validation-only model check, leave on
  Detection Agent ──Alert──────────┐
  Investigation Agent ──IncidentUpdate──┐      SQLite shared memory (one file)
  Response Agent ──Assessment──────────┼──►  ┌─────────────────────────────┐
- Orchestrator/analyst ──ReportRequest─┘      │ messages        (agents, L-2)│
+ Orchestrator/analyst ──ReportRequest─┤      │ messages        (agents, L-2)│
+ Response Agent/analyst ─ContainmentAction┘   │ sim_* tables (simulated layer)│
                                              │ human_reviews   (L-6)        │
  Reporting Agent ◄── ReportRequest           │ platform_meta   (L-6)        │
    └─► reports/<request_id>.md               └──────────────┬──────────────┘
@@ -89,9 +119,9 @@ python scripts/lono_model_selection.py   # validation-only model check, leave on
                                        Streamlit dashboard (sentinelai/dashboard/)
 ```
 
-* Agents never call each other. They exchange the four message types of `sentinelai/contracts/messages.py` through shared memory.
+* Agents never call each other. They exchange the five message types of `sentinelai/contracts/messages.py` through shared memory (`ContainmentAction` added 14 Dec 2026).
 * The dashboard talks **only** to the API; it never opens the SQLite file.
-* The API reads agent messages through `SharedMemory`, generates reports only through the existing `ReportingAgent`, validates only through the existing `EvidenceValidator`, and writes nothing to the `messages` table except analyst `ReportRequest`s.
+* The API reads agent messages through `SharedMemory`, generates reports only through the existing `ReportingAgent`, validates only through the existing `EvidenceValidator`, and writes nothing to the `messages` table except analyst `ReportRequest`s and analyst `ContainmentAction`s (undo / confirm on the simulated layer).
 
 ### The four agents
 
@@ -99,16 +129,17 @@ python scripts/lono_model_selection.py   # validation-only model check, leave on
 |---|---|---|---|---|
 | Detection | Malak | `Alert` | `sentinelai/detection/` | Merged; evaluated on the real AIT feature files (H-6 split), results in `docs/specs/2_detection_agent.md` |
 | Investigation | Reem | `IncidentUpdate` | `sentinelai/investigation/` | Merged; batch pipeline on AIT-ADS alerts and live adapter `InvestigationAgent.run(message, memory)` (`live.py`) |
-| Response | Omar | `Assessment` | `sentinelai/response/` | Merged, has `run(message, memory)` |
+| Response | Omar | `Assessment`, `ContainmentAction` | `sentinelai/response/` | Merged, has `run(message, memory)`; containment on the simulated layer with a `ContainmentEngine` |
 | Reporting | Lama | report files | `sentinelai/reporting/` | Merged (L-4, L-5) |
 
 ATT&CK / Kill Chain knowledge base and mapper (Omar): `sentinelai/frameworks/`.
 
 ## Ground rules
 - **IP addresses are never dropped** from features, alerts or incidents. They are context (windows, linking, reports), **not model inputs** (`docs/contracts/feature_contract.md`).
-- Agents talk only through shared memory, using the four message types.
+- Agents talk only through shared memory, using the five message types.
 - No agent reads `label`/`label_raw` at runtime.
 - All recommendations are advice only (`requires_human_approval = true`).
+- Containment acts only on the simulated layer: every `ContainmentAction` must be `simulated` and `reversible`, cite its evidence, and can be undone by the analyst.
 - A contract changes only in a pull request that updates code, docs and fixtures together and is seen by all five.
 
 ---
@@ -196,6 +227,15 @@ All responses are JSON. Lists are `{"items": [...], "total": n}`. Errors are `{"
 | GET | `/api/findings` | Behavioural findings from `behavioral_findings.json` next to the database (`SENTINELAI_FINDINGS` overrides): filters `network`, `category`, `host`, `sustained`, `incident_id`; `sort` start/score/flows/unalerted; paged |
 | GET | `/api/findings/rollup` | The same findings grouped by network, host, category and main deviation; every finding ID is listed under its group (a view: nothing is merged or hidden) |
 | GET | `/api/findings/{finding_id}`, `/api/findings/{finding_id}/alerts` | One finding with its evidence references, and the stored alerts on its flows |
+| GET | `/api/live` | Live replay status and the newest alerts and agent messages |
+| GET | `/api/rules`, `/api/rules/history?network=` | Current rule thresholds per network (version, tuned start, bounds); the versioned change log, safety events and alert feedback |
+| POST | `/api/rules/reset` | `{"network", "analyst"}`: new version with the tuned thresholds (201, 404) |
+| POST | `/api/alerts/{alert_id}/feedback` | `{"verdict": "confirmed" \| "rejected", "analyst", "comment"}`: analyst feedback for the adaptive rules (201, 404, 422) |
+| GET | `/api/containment?incident_id=`, `/api/incidents/{id}/containment` | Simulated containment actions with status and history, mock firewall rules, blocklist, pages; the incident's containment report |
+| POST | `/api/containment/{action_id}/undo`, `/approve` | Undo an action / confirm a held one on the simulated layer (201, 404, 409) |
+| GET | `/api/timing` | Stage latencies: summary (mean, p50, p95, max), per incident, definitions, slide table |
+| GET | `/api/incidents/{id}/review-options` | Techniques of the incident with the alerts they cite, current severity, whether a confirmation can make each strong |
+| POST | `/api/incidents/{id}/evidence` | `{"alert_id", "technique_id", "evidence_ref": "raw_log:…", "stage_evidence_ref", "analyst"}`: analyst-verified evidence; re-investigates and re-rates the incident (201, 404, 409 fixture incident, 422) |
 
 Options for large incidents (a real AIT incident can hold 50,000+ alerts); without them the responses are unchanged:
 
@@ -229,6 +269,10 @@ Every number comes from the API, which reads the stored agent messages, the run'
 | ATT&CK & Kill Chain | 7-stage Kill Chain strip (strongly supported, weakly supported, analyst-reviewed evidence, not observed, unknown), techniques by support with evidence counts and status |
 | Incident Reports | Report viewer, Markdown and evidence-CSV download, link back to the incident, generate a report, evidence validation |
 | Human Review | Recommendations of current assessments with justification and technique, approve/reject with comment (nothing is executed), decision history, link back to the incident |
+| Live Feed | Replay status (refreshes every 2 s): progress, replay clock, flows per second, replay lag, newest alerts with their rule version and newest agent messages |
+| Containment | Simulated actions per incident (active, waiting for confirmation, undone) with reason, evidence, history and Undo / Confirm / Decline; mock firewall, blocklist, simulated pages; containment report with download |
+| Adaptive Rules | Current thresholds against their tuned start and bounds, threshold history chart, versioned change log, safety events, alert feedback form, reset button |
+| Timing | Detection latency, time to incident / containment, end to end (mean and p95), all metrics with definitions, per-incident chart, slide table download |
 
 Unavailable values are shown as "not available" / "not recorded", never as 0. Severity colours always come with a text label. All time axes are UTC.
 
@@ -286,6 +330,11 @@ All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_l
 * The report uses single line breaks between header fields; the dashboard adds display-only line breaks so they render on separate lines. The file itself is unchanged.
 * The orchestrator keeps processed IDs in memory only.
 * No authentication or user accounts; local use only.
+* Live mode replays recorded Netflow records; it does not capture packets. A flow is emitted when the replay clock reaches its **start** (the window features are defined in start order); a real exporter sends a record when the flow ends or at its active timeout, which adds that time to every latency.
+* In live mode the Investigation Agent re-investigates all alerts of the network on each wake-up and the Reporting Agent validates the whole database for each report (37 s on full fox), so incident and report latency grow with the number of stored alerts. See `docs/evaluation/live_latency.md`.
+* Adaptive rules never go below the tuned thresholds (decision of 14 Dec 2026): with lower floors the baseline only added false alerts on santos, shaw, russellmitchell and fox (`docs/evaluation/adaptive_rules.md`). On AIT the adaptive and fixed thresholds therefore give the same alerts unless an analyst rejects alerts.
+* Replay from the archive, not the feature file: the feature file rounds start times to the millisecond, which changes the window features of 43% of fox's 18 Jan flows.
+* Containment follows the unchanged severity policy, so on the AIT test networks (all incidents Low from detector evidence) it only logs and watches until an analyst confirms evidence; then the incident is re-rated and containment escalates (`docs/specs/4_response_agent.md`, "From Low to higher").
 
 ## Testing
 
@@ -305,6 +354,14 @@ All four agents run live on real data (ALL-3, 2 Dec 2026): `python scripts/run_l
 | `test_h7_end_to_end.py` | 15 | H-7: all four agents through the orchestrator (scenarios 1 and 2 with their agreed severities, Detection Agent → report, restart, batches, invalid/missing input, real AIT data when `data/processed/` exists; severity transitions Low→Medium, Medium→High→Critical, no inflation by repeats) |
 | `test_r2_routine_baseline.py` | 15 | Rule 2: attacks from the first second, low-and-slow DNS exfiltration, normal DNS/IDS noise, warm-up, empty and incomplete captures, mixed traffic |
 | `test_reporting_scale.py` | 4 | Grouped report and complete evidence export for a 20,000-alert incident; 100,000-message evidence validation |
+| `test_contract_extensions.py` | 17 | ContainmentAction and the Alert `rules` block; backward compatibility |
+| `test_streaming.py` | 12 | Streaming window features = batch build; streaming alerts = batch Detection Agent; rule version on alerts; replay clock and speed-up; event-driven dispatch through every agent; retries |
+| `test_adaptive_rules.py` | 12 | Bounds, step limits, flagged flows never learned, one poisoning host, drift guard, feedback, reset, versioned log |
+| `test_containment.py` | 14 | Catalogue, simulated tables only, critical-asset confirmation, undo, never re-applied, rebuild, severity unchanged, containment report |
+| `test_timing.py` | 5 | Latency calculations from known timestamps, percentiles, `run_live.py` end to end |
+| `test_live_api.py`, `test_live_dashboard.py` | 9 + 7 | New endpoints; the four new pages, Undo and Reset buttons |
+| `test_feature_correlation.py` | 2 | Correlation matrices, sampling, output files |
+| `test_review_escalation.py` | 6 | Low → Medium with reviewed evidence, containment escalation, pick-up by a running dispatcher, API, why a scan stays weak |
 | others | rest | Data pipeline, detection, investigation, frameworks and Response Agent (teammates) |
 
 ## Folders
@@ -315,7 +372,8 @@ sentinelai/data/          Habiba  (features, split)
 sentinelai/detection/     Malak   (training, rules, Detection Agent)
 sentinelai/investigation/ Reem    (alert loading, correlation)
 sentinelai/frameworks/    Omar    (ATT&CK subset, Kill Chain table, mapper)
-sentinelai/response/      Omar    (severity policy, recommendations)
+sentinelai/response/      Omar    (severity policy, recommendations, containment, simulated enforcement layer)
+sentinelai/streaming/     Omar    (replay of recorded flows, live pipeline, synthetic test flows)
 sentinelai/reporting/     Lama    (Reporting Agent, evidence traceability)
 sentinelai/platform/      Lama    (shared memory, orchestrator, API, reviews, config)
 sentinelai/dashboard/     Lama    (Streamlit dashboard)

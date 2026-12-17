@@ -1,0 +1,110 @@
+"""Dashboard pages for the live features (Live Feed, Containment, Adaptive Rules, Timing),
+rendered with Streamlit's AppTest against a running API on a temporary demo database."""
+import socket
+import threading
+import time
+
+import pytest
+import requests
+import uvicorn
+from streamlit.testing.v1 import AppTest
+
+from sentinelai.detection.adaptive import ThresholdStore
+from sentinelai.platform.api import create_app
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def live_api(demo_settings, monkeypatch):
+    store = ThresholdStore(demo_settings.db_path)
+    store.initialize("fixture-net", {"R-MANY-PORTS-5MIN": 10, "R-DNS-VOLUME-HIGH": 1000,
+                                     "R-DNS-LARGE-QUERY": 450}, "tuned")
+    store.write_version("fixture-net", [{"rule_id": "R-DNS-LARGE-QUERY", "old": 450.0, "new": 405.0,
+                                         "source": "baseline", "reason": "baseline test"}], "2026-01-10T09:00:00.000Z")
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(create_app(demo_settings), host="127.0.0.1", port=port,
+                                           log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    url = f"http://127.0.0.1:{port}"
+    monkeypatch.setenv("SENTINELAI_API_URL", url)
+    yield url
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+def _page_script(page: str, url: str):
+    import streamlit as st
+
+    from sentinelai.dashboard import theme
+    from sentinelai.dashboard.client import ApiClient
+    from sentinelai.dashboard.views import containment, live, rules, timing
+
+    theme.apply()
+    st.session_state["api_client"] = ApiClient(url)
+    {"live": live, "containment": containment, "rules": rules, "timing": timing}[page].render()
+
+
+def _page(page, url) -> AppTest:
+    at = AppTest.from_function(_page_script, args=(page, url), default_timeout=30)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def _text(at) -> str:
+    return " ".join(m.value for m in at.markdown) + " ".join(c.value for c in at.caption)
+
+
+@pytest.mark.parametrize("page, expected", [
+    ("live", ["Live Feed", "not packet capture", "No live replay has written", "IncidentUpdate"]),
+    ("containment", ["Containment", "SIMULATED", "block_ip", "203.0.113.66", "undone", "Mock firewall"]),
+    ("rules", ["Adaptive Rules", "version 2", "R-DNS-LARGE-QUERY", "Versioned change log"]),
+    ("timing", ["Timing", "No stage timings in this database"]),
+])
+def test_live_pages_render(live_api, page, expected):
+    text = _text(_page(page, live_api))
+    for snippet in expected:
+        assert snippet in text, f"{page}: {snippet!r} missing"
+
+
+def test_live_feed_lists_the_newest_alerts(live_api):
+    at = _page("live", live_api)
+    table = at.dataframe[0].value
+    assert table["alert_id"].iloc[0] == "alert-0011" and len(table) == 11
+
+
+def test_undo_button_reverts_on_the_simulated_layer(live_api):
+    at = _page("containment", live_api)
+    undo = next(b for b in at.button if b.label == "Undo" and "ct-undo-" in b.key)
+    action_id = undo.key.replace("ct-undo-", "")
+    undo.click().run()
+    assert not at.exception
+    items = requests.get(f"{live_api}/api/containment", timeout=5).json()["items"]
+    assert next(i for i in items if i["action_id"] == action_id)["status"] == "undone"
+
+
+def test_reset_button_restores_the_tuned_thresholds(live_api):
+    at = _page("rules", live_api)
+    reset = next(b for b in at.button if "Reset to the tuned" in b.label)
+    reset.click().run()
+    assert not at.exception
+    body = requests.get(f"{live_api}/api/rules", timeout=5).json()["networks"][0]
+    assert body["version"] == 3 and body["thresholds"]["R-DNS-LARGE-QUERY"] == 450.0
+
+
+def test_review_form_explains_fixture_incidents_cannot_be_re_rated(live_api):
+    at = _page("containment", live_api)
+    at.selectbox(key="ct-incident").set_value("inc-0001").run()
+    assert not at.exception
+    text = _text(at)
+    assert "Raise the severity with reviewed evidence" in text and "cannot be re-investigated" in text

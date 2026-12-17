@@ -9,18 +9,19 @@ Detection Agent (Malak)       --Alert-------------> shared memory
 Investigation Agent (Reem)    --IncidentUpdate----> shared memory
 Response Agent (Omar)         --Assessment--------> shared memory
 Orchestrator / analyst (Lama) --ReportRequest-----> shared memory --> Reporting Agent (Lama)
+Response Agent / analyst      --ContainmentAction-> shared memory --> simulated enforcement layer
 ```
 
 ## Envelope (every message)
 
 | Field | Type | Rule |
 |---|---|---|
-| `message_id` | str | Prefix by type: `alert-`, `incupd-`, `assess-`, `repreq-` |
-| `message_type` | str | `Alert`, `IncidentUpdate`, `Assessment` or `ReportRequest` |
+| `message_id` | str | Prefix by type: `alert-`, `incupd-`, `assess-`, `repreq-`, `contain-` |
+| `message_type` | str | `Alert`, `IncidentUpdate`, `Assessment`, `ReportRequest` or `ContainmentAction` |
 | `schema_version` | str | `"1.0"` |
 | `created_at` | str | ISO 8601 UTC ending in `Z` |
 | `producer` | str | Only the allowed writer for that type (see `PRODUCERS`) |
-| `evidence_refs` | list[str] | `kind:id`, kind ∈ flow, alert, incident, assessment, rule, raw_log, technique |
+| `evidence_refs` | list[str] | `kind:id`, kind ∈ flow, alert, incident, assessment, rule, raw_log, technique, containment |
 
 ## Alert (Detection Agent; `ait_ids_loader` for AIT-ADS alerts)
 
@@ -31,6 +32,8 @@ IP rule (v1.0, amended 23 Nov): Detection Agent alerts always need `src_ip` and 
 Other rules: rf and hybrid alerts need a score; rules and hybrid alerts need a rule hit; every alert cites at least one flow, raw log or rule.
 
 Optional, added 13 Dec 2026 (older alerts stay valid): `context` {score 0–1, threshold 0–1, model, factors [{feature, description, value, effect}]}, written by the opt-in contextual alert policy (`docs/research/agent_intelligence_upgrade.md`). Detector `context` = raised by host/DNS context only (neither the RF threshold nor a rule fired); such alerts need `rf_score` and `context`.
+
+Optional, added 14 Dec 2026 (older alerts stay valid): `rules` {version (int ≥ 1), set_id, adaptive (bool), thresholds {rule ID: value}, values {rule feature: the flow's value}}: the rule-threshold version that was in force when the alert was raised, written by the streaming Detection Agent (`sentinelai/detection/adaptive.py`). The version points into the threshold log (`rule_threshold_log` table, `GET /api/rules/history`).
 
 ## IncidentUpdate (Investigation Agent)
 
@@ -51,6 +54,19 @@ Optional, added 13 Dec 2026: `risk` {kind `evidence_assessment`, category confir
 ## ReportRequest (orchestrator or analyst)
 
 `incident_id`, `assessment_id`, `requested_by_reason`, `format` (markdown / html).
+
+## ContainmentAction (Response Agent; analyst for undo / confirmation), added 14 Dec 2026
+
+Backward-compatible: a bundle without ContainmentAction messages is still valid, and no older message changed.
+
+`network`, `incident_id`, `incident_version`, `assessment_id` (the Assessment it acts on), `action_id` (`act-…`, stable per incident, action and target), `action` (log_only / raise_monitoring / rate_limit_dns / block_ip / isolate_host / alert_immediately), `operation` (apply / hold / revert), `target` {kind host / ip / none, value IP or null}, `severity` (copied from the Assessment), `catalogue_rule` (e.g. `CONTAIN-HIGH-BLOCK-SOURCE`), `technique_ids`, `reason`, `undo` (how to undo it), `simulated` (**always true**), `reversible` (**always true**), `requires_confirmation`, `analyst` (null for the Response Agent), `responds_to` (the `contain-` message an analyst message undoes or confirms; null for the Response Agent).
+
+Rules:
+* Only the **simulated** enforcement layer is changed (tables in the shared-memory file). The validator refuses `simulated: false` and `reversible: false`.
+* An automatic action (`producer` response_agent, operation apply or hold) cites its `assessment:` and at least one `alert:`, `flow:` or `raw_log:`.
+* `hold` = waiting for the analyst (isolating a critical asset); it must have `requires_confirmation: true`. Only the Response Agent holds.
+* `revert` (undo or decline) is written only by an `analyst`. An analyst message names the message it answers in `responds_to` and cites it as `containment:<id>`.
+* Bundle checks: the assessment exists and is for the same incident and version; the severity equals the assessment's; `responds_to` exists and is about the same `action_id`.
 
 ## Checking your output
 

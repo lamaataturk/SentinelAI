@@ -17,8 +17,9 @@ QUIET = dict(log=lambda *_: None)
 def test_initialise_loads_fixtures_and_generates_reports(tmp_path):
     result = initialise(tmp_path / "demo.db", tmp_path / "reports", **QUIET)
     expected = sum(len(json.loads((FIX / f).read_text(encoding="utf-8"))) for f in
-                   ("alerts.json", "incident_updates.json", "assessments.json", "report_requests.json"))
-    assert result["added"] == expected == 22 and result["skipped"] == 0
+                   ("alerts.json", "incident_updates.json", "assessments.json", "report_requests.json",
+                    "containment_actions.json"))
+    assert result["added"] == expected == 29 and result["skipped"] == 0
     assert result["validation_passed"] and result["flow_ids"] == 32
     assert sorted(result["reports"]) == ["repreq-0001.md", "repreq-0002.md"]
     assert get_meta(tmp_path / "demo.db", "data_source") == "fixtures"
@@ -29,8 +30,8 @@ def test_initialise_loads_fixtures_and_generates_reports(tmp_path):
 def test_initialise_twice_adds_no_duplicates(tmp_path):
     initialise(tmp_path / "demo.db", tmp_path / "reports", **QUIET)
     second = initialise(tmp_path / "demo.db", tmp_path / "reports", **QUIET)
-    assert second["added"] == 0 and second["skipped"] == 22
-    assert message_count(tmp_path / "demo.db") == 22
+    assert second["added"] == 0 and second["skipped"] == 29
+    assert message_count(tmp_path / "demo.db") == 29
 
 
 def test_reviews_survive_reinitialisation(tmp_path):
@@ -49,7 +50,7 @@ def test_reset_rebuilds_the_demo_database(tmp_path):
     initialise(db, reports, **QUIET)
     (reports / "keep-me.txt").write_text("not a generated report", encoding="utf-8")
     result = initialise(db, reports, reset=True, **QUIET)
-    assert result["added"] == 22
+    assert result["added"] == 29
     assert (reports / "keep-me.txt").exists()  # only repreq-*.md files are removed
 
 

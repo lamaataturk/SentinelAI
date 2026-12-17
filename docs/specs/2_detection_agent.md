@@ -13,7 +13,7 @@
 | **Actions** | Writes `Alert` messages (score, rule hits, flow IDs, IPs) to shared memory |
 | **Reads** | Feature rows |
 | **Writes** | `Alert` |
-| **Autonomy limit** | Never blocks traffic; the model never retrains at runtime |
+| **Autonomy limit** | Never blocks traffic; the model never retrains at runtime. In live mode (14 Dec 2026) only the three rule thresholds adapt, inside hard bounds, with every change logged (below) |
 
 ## Model
 - `RandomForestClassifier`, 50 trees (`N_ESTIMATORS`, lowered from 250 so a full run is practical), `class_weight = "balanced"`, seed 42. Tuning, the repeated runs and the final model all use the same number of trees. Validation is repeated with seeds 42, 43 and 44.
@@ -133,7 +133,42 @@ Result: **no candidate meets the rule; the deployed configuration stays.** IP in
 ### IP addresses (M-6, both ways)
 IPs are not model inputs (final for this project, 2 Dec 2026). With the encoded IP columns, test F1 is about the same (0.862 vs 0.854) with higher precision and lower false-positive rate (1.9% vs 4.4%), but lower recall (0.836 vs 0.922). The setting was not chosen on the test numbers. With IP inputs the validation F1 (about 0.98, against 0.64 without) promises a large advantage that does not appear on the test networks (0.862 vs 0.854), one seed collapsed to recall 0.33 on validation, and `dst_ip_int` was the 2nd most important feature. Validation on santos is unreliable for both settings (one network); without IP inputs it under-estimates the test score. Each AIT network uses its own addresses (the attacker is a different private IP in every network), so the integers identify networks rather than behaviour. Full reasoning: `docs/contracts/feature_contract.md`.
 
+## Live mode: per-flow detection and adaptive rules (14 Dec 2026, Omar)
+
+`sentinelai/detection/stream.py` (`StreamingDetectionAgent`) is the Detection Agent for the replay of recorded flows (`scripts/run_live.py`). For each flow it computes the window features incrementally with Habiba's `FlowFeatureExtractor` (the code the batch build runs), scores it with the same model bundle and writes the alert at once, built by the same `build_flow_alert()` as the batch agent. With fixed thresholds it raises exactly the batch agent's alerts (`tests/test_streaming.py::test_per_flow_alerts_equal_the_batch_detection_agent`). Every streaming alert carries the optional `rules` block: the threshold version in force, the thresholds and the flow's three rule-feature values. The contextual policy is not available in live mode.
+
+### Adaptive thresholds (`sentinelai/detection/adaptive.py`)
+
+| | |
+|---|---|
+| Start | the bundle's tuned thresholds (10 / 1000 / 450), logged as version 1 |
+| Baseline | every `update_every_s` of event time (default 1 h): per source host, the 95th percentile of the rule's feature over the last 6 h of flows that raised **no** alert (DNS rules: only windows with DNS). Candidate = 1.25 × the largest host value after dropping the top 10% of hosts (at least one). Needs ≥ 5 hosts with ≥ 20 clean samples, otherwise no baseline change |
+| Feedback | dashboard / `POST /api/alerts/{id}/feedback`. Rejected = false positive: with ≥ 2 rejected alerts that fired a rule, the threshold may rise to 1.05 × the largest of their values. Confirmed = true positive: the threshold is capped at the value that caught it, and the host is never learned from again |
+| Step limit | at most +10% / −20% per update window |
+| Hard bounds | many ports [10, 25], DNS volume [1000, 1500], DNS size [450, 540]: the **floor is the tuned value**, so a rule can only become less sensitive than validated (decision of 14 Dec 2026, `docs/evaluation/adaptive_rules.md`); applied last, always |
+| Drift guard | after 6 rises in a row, rises stop (logged as a safety event) until the analyst resets the rule or confirms an alert |
+| Log | `rule_threshold_log`: version, rule, old value, new value, source (initial / baseline / feedback / analyst_reset), reason, event time, wall time. `GET /api/rules/history`, dashboard page *Adaptive Rules* |
+| Reset | `POST /api/rules/reset` or the dashboard button: a new version with the tuned values; a running agent picks it up within a second |
+
+The Random Forest is not retrained while running; only the three rule thresholds move.
+
+**Why these bounds.** The floors are the tuned values: the first floors (5 / 300 / 350) let the baseline lower every rule on AIT and only added false alerts (next paragraph). The upper bounds are the most an attacker, or a run of false-positive feedback, can ever push a rule. 25 ports is far below an AIT service scan, and 1500 keeps the deliberately quiet DNS volume rule near its tuned 1000. The DNS size ceiling of 540 (tuned 450 + 20%) is the weak spot: it is below the santos exfiltration average (550) but **above** russellmitchell (459) and shaw (495), so a rule pushed all the way to its ceiling would no longer fire on exfiltration like theirs (the Random Forest would still score those flows). This is a team decision: a ceiling of 450 makes the rule unable to loosen at all (safest against poisoning, but feedback could then never silence a noisy resolver); 540 lets feedback quiet false positives at that risk.
+
+**How this resists baseline poisoning** (an attacker slowly shifting what "normal" looks like, so a later attack falls under the threshold):
+
+1. *Flagged traffic is never learned.* A flow that raised any alert (RF or rule) is not used, and its host is left out of learning for one baseline window (6 h). A host the analyst confirmed as attacking is never learned from again. To move the baseline, the attacker must stay under every detector the whole time.
+2. *One host cannot set the threshold.* Each host contributes one value (its own 95th percentile, not its maximum), and the top 10% of hosts (at least one) are dropped before the largest remaining value is used. An attacker needs to control more than 10% of the learning hosts, and keep all of them consistently high, to move the candidate (`test_one_poisoning_host_cannot_move_the_threshold`).
+3. *Slow, bounded movement.* A rule rises at most 10% per hour of event time and never above its hard bound; falls are allowed to be faster (20%) because a lower threshold only means more alerts. The upper bound is the worst case for any amount of poisoning or false-positive feedback.
+4. *The drift guard stops the slow shift.* Six rises in a row is what a deliberate shift looks like; the rule then stops rising and a safety event is logged on the dashboard until an analyst looks (`test_drift_guard_pauses_rises_and_reset_restores`).
+5. *Everything is visible and reversible.* Each alert records the version that fired, every change has a reason, and one click restores the tuned values.
+
+**Measured and decided (14 Dec 2026, `docs/evaluation/adaptive_rules.md`).** With the first floors (5 / 300 / 350), the baseline lowered `R-MANY-PORTS-5MIN` to 5 on every network and both DNS rules on santos and shaw. On santos (validation) that added 25,246 benign alerts and no attack flow (recall was already 0.9998); on fox (test, 18 Jan) 2,964 benign alerts for 48 attack flows. A 24 h warm-up did not fix it. **Decision: the floor is the tuned value.** With it, the results equal the fixed thresholds on santos, russellmitchell, shaw and fox; the baseline and the analyst's rejected alerts can still raise a rule where normal traffic is noisier, which only cuts false positives, and nothing can make a rule more sensitive than validated. This also removes the "slow lowering" direction entirely; poisoning can only push a rule up, which the ceiling, the step limit and the drift guard limit.
+
+Residual risk: an attacker who controls many hosts and stays under every detector for hours can still raise a rule up to its bound; the RF score is unaffected by thresholds, so it still alerts on what it learned.
+
 ## Tests
+`tests/test_adaptive_rules.py` (bounds, step limits, flagged flows never learned, quarantine, poisoning by one host, drift guard, feedback, reset, versioned log) and `tests/test_streaming.py` (streaming = batch features and alerts, rule version on alerts).
+
 `tests/test_malak_detection.py`:
 - `test_metrics_confusion_matrix`
 - `test_each_rule_fires_at_its_threshold` (rule boundary, for each rule)

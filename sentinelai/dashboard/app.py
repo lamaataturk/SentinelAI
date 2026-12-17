@@ -18,8 +18,8 @@ import streamlit as st  # noqa: E402
 
 from sentinelai.dashboard import nav, theme  # noqa: E402
 from sentinelai.dashboard.client import ApiClient, ApiError  # noqa: E402
-from sentinelai.dashboard.views import (alerts, findings, frameworks, incidents, overview,  # noqa: E402
-                                        reports, reviews)
+from sentinelai.dashboard.views import (alerts, containment, findings, frameworks, incidents,  # noqa: E402
+                                        live, overview, reports, reviews, rules, timing)
 from sentinelai.platform.config import Settings  # noqa: E402
 
 st.set_page_config(page_title="SentinelAI · SOC Dashboard", page_icon="🛡️", layout="wide",
@@ -41,6 +41,11 @@ pages = {
                           url_path="frameworks"),
     "reports": st.Page(reports.render, title="Incident Reports", icon=":material/description:", url_path="reports"),
     "reviews": st.Page(reviews.render, title="Human Review", icon=":material/fact_check:", url_path="reviews"),
+    "live": st.Page(live.render, title="Live Feed", icon=":material/stream:", url_path="live"),
+    "containment": st.Page(containment.render, title="Containment", icon=":material/shield:",
+                           url_path="containment"),
+    "rules": st.Page(rules.render, title="Adaptive Rules", icon=":material/tune:", url_path="rules"),
+    "timing": st.Page(timing.render, title="Timing", icon=":material/timer:", url_path="timing"),
 }
 nav.PAGES.update(pages)
 

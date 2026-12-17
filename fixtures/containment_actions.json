@@ -1,0 +1,260 @@
+[
+  {
+    "message_id": "contain-0001",
+    "message_type": "ContainmentAction",
+    "schema_version": "1.0",
+    "created_at": "2026-01-10T08:47:12Z",
+    "producer": "response_agent",
+    "evidence_refs": [
+      "incident:inc-0001",
+      "assessment:assess-0001",
+      "alert:alert-0003",
+      "alert:alert-0005",
+      "alert:alert-0007"
+    ],
+    "network": "fixture-net",
+    "incident_id": "inc-0001",
+    "incident_version": 2,
+    "assessment_id": "assess-0001",
+    "action_id": "act-1e8615bfaaaa625a",
+    "action": "raise_monitoring",
+    "operation": "apply",
+    "target": {
+      "kind": "host",
+      "value": "10.0.1.20"
+    },
+    "severity": "High",
+    "catalogue_rule": "CONTAIN-MEDIUM-MONITOR-HOST",
+    "technique_ids": [
+      "T1048",
+      "T1190",
+      "T1505.003",
+      "T1059"
+    ],
+    "reason": "Severity High (SEV-MULTISTAGE-OBJECTIVE): 10.0.1.20 is the affected host; record its traffic in full detail.",
+    "undo": "Undo removes the simulated rule for 10.0.1.20. Dashboard: Containment page, action act-1e8615bfaaaa625a, button Undo; API: POST /api/containment/act-1e8615bfaaaa625a/undo. Only simulated tables change.",
+    "simulated": true,
+    "reversible": true,
+    "requires_confirmation": false,
+    "analyst": null,
+    "responds_to": null
+  },
+  {
+    "message_id": "contain-0002",
+    "message_type": "ContainmentAction",
+    "schema_version": "1.0",
+    "created_at": "2026-01-10T08:47:12Z",
+    "producer": "response_agent",
+    "evidence_refs": [
+      "incident:inc-0001",
+      "assessment:assess-0001",
+      "alert:alert-0007",
+      "alert:alert-0008"
+    ],
+    "network": "fixture-net",
+    "incident_id": "inc-0001",
+    "incident_version": 2,
+    "assessment_id": "assess-0001",
+    "action_id": "act-8aed4aa7d940a511",
+    "action": "rate_limit_dns",
+    "operation": "apply",
+    "target": {
+      "kind": "host",
+      "value": "10.0.1.20"
+    },
+    "severity": "High",
+    "catalogue_rule": "CONTAIN-MEDIUM-RATE-LIMIT-DNS",
+    "technique_ids": [
+      "T1048"
+    ],
+    "reason": "Severity High (SEV-MULTISTAGE-OBJECTIVE): possible exfiltration over DNS (T1048) from 10.0.1.20; slow its DNS traffic.",
+    "undo": "Undo removes the simulated rule for 10.0.1.20. Dashboard: Containment page, action act-8aed4aa7d940a511, button Undo; API: POST /api/containment/act-8aed4aa7d940a511/undo. Only simulated tables change.",
+    "simulated": true,
+    "reversible": true,
+    "requires_confirmation": false,
+    "analyst": null,
+    "responds_to": null
+  },
+  {
+    "message_id": "contain-0003",
+    "message_type": "ContainmentAction",
+    "schema_version": "1.0",
+    "created_at": "2026-01-10T08:47:12Z",
+    "producer": "response_agent",
+    "evidence_refs": [
+      "incident:inc-0001",
+      "assessment:assess-0001",
+      "alert:alert-0001",
+      "alert:alert-0002",
+      "alert:alert-0003"
+    ],
+    "network": "fixture-net",
+    "incident_id": "inc-0001",
+    "incident_version": 2,
+    "assessment_id": "assess-0001",
+    "action_id": "act-d1590bd00572a3bb",
+    "action": "block_ip",
+    "operation": "apply",
+    "target": {
+      "kind": "ip",
+      "value": "203.0.113.66"
+    },
+    "severity": "High",
+    "catalogue_rule": "CONTAIN-HIGH-BLOCK-SOURCE",
+    "technique_ids": [
+      "T1595",
+      "T1190"
+    ],
+    "reason": "Severity High (SEV-MULTISTAGE-OBJECTIVE): 203.0.113.66 is the source of T1595, T1190 activity; block it at the perimeter.",
+    "undo": "Undo removes the simulated rule for 203.0.113.66. Dashboard: Containment page, action act-d1590bd00572a3bb, button Undo; API: POST /api/containment/act-d1590bd00572a3bb/undo. Only simulated tables change.",
+    "simulated": true,
+    "reversible": true,
+    "requires_confirmation": false,
+    "analyst": null,
+    "responds_to": null
+  },
+  {
+    "message_id": "contain-0004",
+    "message_type": "ContainmentAction",
+    "schema_version": "1.0",
+    "created_at": "2026-01-10T08:47:12Z",
+    "producer": "response_agent",
+    "evidence_refs": [
+      "incident:inc-0001",
+      "assessment:assess-0001",
+      "alert:alert-0005",
+      "alert:alert-0006",
+      "alert:alert-0007"
+    ],
+    "network": "fixture-net",
+    "incident_id": "inc-0001",
+    "incident_version": 2,
+    "assessment_id": "assess-0001",
+    "action_id": "act-94b93a8965f2c37d",
+    "action": "isolate_host",
+    "operation": "apply",
+    "target": {
+      "kind": "host",
+      "value": "10.0.1.20"
+    },
+    "severity": "High",
+    "catalogue_rule": "CONTAIN-HIGH-ISOLATE-HOST",
+    "technique_ids": [
+      "T1505.003",
+      "T1059",
+      "T1048"
+    ],
+    "reason": "Severity High (SEV-MULTISTAGE-OBJECTIVE): 10.0.1.20 shows post-exploitation activity (T1505.003, T1059, T1048); isolate it.",
+    "undo": "Undo removes the simulated rule for 10.0.1.20. Dashboard: Containment page, action act-94b93a8965f2c37d, button Undo; API: POST /api/containment/act-94b93a8965f2c37d/undo. Only simulated tables change.",
+    "simulated": true,
+    "reversible": true,
+    "requires_confirmation": false,
+    "analyst": null,
+    "responds_to": null
+  },
+  {
+    "message_id": "contain-0005",
+    "message_type": "ContainmentAction",
+    "schema_version": "1.0",
+    "created_at": "2026-01-10T09:00:00Z",
+    "producer": "analyst",
+    "evidence_refs": [
+      "containment:contain-0004",
+      "incident:inc-0001",
+      "assessment:assess-0001"
+    ],
+    "network": "fixture-net",
+    "incident_id": "inc-0001",
+    "incident_version": 2,
+    "assessment_id": "assess-0001",
+    "action_id": "act-94b93a8965f2c37d",
+    "action": "isolate_host",
+    "operation": "revert",
+    "target": {
+      "kind": "host",
+      "value": "10.0.1.20"
+    },
+    "severity": "High",
+    "catalogue_rule": "CONTAIN-HIGH-ISOLATE-HOST",
+    "technique_ids": [
+      "T1505.003",
+      "T1059",
+      "T1048"
+    ],
+    "reason": "Lama undid isolate_host on 10.0.1.20. Comment: the shop must stay online; monitoring and the DNS rate limit are enough while the web logs are reviewed.",
+    "undo": "Undo removes the simulated rule for 10.0.1.20. Dashboard: Containment page, action act-94b93a8965f2c37d, button Undo; API: POST /api/containment/act-94b93a8965f2c37d/undo. Only simulated tables change.",
+    "simulated": true,
+    "reversible": true,
+    "requires_confirmation": false,
+    "analyst": "Lama",
+    "responds_to": "contain-0004"
+  },
+  {
+    "message_id": "contain-0006",
+    "message_type": "ContainmentAction",
+    "schema_version": "1.0",
+    "created_at": "2026-01-10T08:07:12Z",
+    "producer": "response_agent",
+    "evidence_refs": [
+      "incident:inc-0002",
+      "assessment:assess-0002",
+      "alert:alert-0009"
+    ],
+    "network": "fixture-net",
+    "incident_id": "inc-0002",
+    "incident_version": 1,
+    "assessment_id": "assess-0002",
+    "action_id": "act-39bd4cfc84bd8cda",
+    "action": "log_only",
+    "operation": "apply",
+    "target": {
+      "kind": "none",
+      "value": null
+    },
+    "severity": "Low",
+    "catalogue_rule": "CONTAIN-LOW-LOG",
+    "technique_ids": [],
+    "reason": "Severity Low (SEV-SINGLE-WEAK): low severity is logged for review only; no enforcement.",
+    "undo": "Undo removes the simulated rule for this incident. Dashboard: Containment page, action act-39bd4cfc84bd8cda, button Undo; API: POST /api/containment/act-39bd4cfc84bd8cda/undo. Only simulated tables change.",
+    "simulated": true,
+    "reversible": true,
+    "requires_confirmation": false,
+    "analyst": null,
+    "responds_to": null
+  },
+  {
+    "message_id": "contain-0007",
+    "message_type": "ContainmentAction",
+    "schema_version": "1.0",
+    "created_at": "2026-01-10T08:07:12Z",
+    "producer": "response_agent",
+    "evidence_refs": [
+      "incident:inc-0002",
+      "assessment:assess-0002",
+      "alert:alert-0009"
+    ],
+    "network": "fixture-net",
+    "incident_id": "inc-0002",
+    "incident_version": 1,
+    "assessment_id": "assess-0002",
+    "action_id": "act-8f28cf602431b834",
+    "action": "raise_monitoring",
+    "operation": "apply",
+    "target": {
+      "kind": "host",
+      "value": "10.0.1.5"
+    },
+    "severity": "Low",
+    "catalogue_rule": "CONTAIN-LOW-WATCH",
+    "technique_ids": [
+      "T1595"
+    ],
+    "reason": "Severity Low (SEV-SINGLE-WEAK): 10.0.1.5 is named by T1595 (weak support); watch it so the evidence needed to confirm or dismiss the incident is collected.",
+    "undo": "Undo removes the simulated rule for 10.0.1.5. Dashboard: Containment page, action act-8f28cf602431b834, button Undo; API: POST /api/containment/act-8f28cf602431b834/undo. Only simulated tables change.",
+    "simulated": true,
+    "reversible": true,
+    "requires_confirmation": false,
+    "analyst": null,
+    "responds_to": null
+  }
+]
