@@ -1,5 +1,6 @@
 """Dashboard pages for the live features (Live Feed, Containment, Adaptive Rules, Timing),
 rendered with Streamlit's AppTest against a running API on a temporary demo database."""
+import json
 import socket
 import threading
 import time
@@ -11,6 +12,7 @@ from streamlit.testing.v1 import AppTest
 
 from sentinelai.detection.adaptive import ThresholdStore
 from sentinelai.platform.api import create_app
+from sentinelai.platform.metadata import set_meta
 
 
 def _free_port():
@@ -75,6 +77,18 @@ def test_live_pages_render(live_api, page, expected):
     text = _text(_page(page, live_api))
     for snippet in expected:
         assert snippet in text, f"{page}: {snippet!r} missing"
+
+
+def test_live_feed_does_not_call_a_real_capture_a_replay(live_api, demo_settings):
+    status = {"state": "running", "network": "lab", "speed": 1.0, "source_kind": "capture", "flows_total": 31,
+              "flows_processed": 31, "alerts_written": 21, "threshold_changes": 0, "replay_clock": None,
+              "first_event": None, "last_event": None, "flows_per_s": 2.0, "max_replay_lag_s": 0.4,
+              "dispatcher_errors": 0, "updated_at": "2026-12-25T13:00:00Z", "note": "Real packets from interface x."}
+    set_meta(demo_settings.db_path, "live_status", json.dumps(status))
+    text = _text(_page("live", live_api))
+    assert "Capture running" in text and "**31** flows captured" in text
+    assert "Real packets from interface x." in text and "not packet capture" not in text
+    assert "Longest wait for a flow" in text and "replayed" not in text
 
 
 def test_live_feed_lists_the_newest_alerts(live_api):
