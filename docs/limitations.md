@@ -4,6 +4,8 @@
 
 ## 1. Replayed flows, not live packets
 
+*This section is about `scripts/run_live.py`. Real packets from a two-machine lab can be used with `scripts/run_capture.py` (`docs/live_capture_lab.md`); the AIT results never come from it.*
+
 * **What it is.** The AIT dataset contains recorded Netflow (Tstat) records: one summary line per connection, with start and end times, bytes and packets. It contains no packets. Live mode therefore **replays the recorded flows as a stream**, in start-time order, at real speed or faster (for example `--speed 60` or `--speed max`).
 * **What follows from that:**
   * The system cannot see inside packets: no payloads, no DNS query names, no HTTP requests. Everything it knows comes from the flow summaries (ports, sizes, durations, counts), which is why detector evidence gives only *weak* technique support.
