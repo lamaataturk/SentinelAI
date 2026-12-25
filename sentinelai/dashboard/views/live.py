@@ -1,4 +1,5 @@
-"""Live feed: the replay of recorded AIT Netflow records as a stream (scripts/run_live.py)."""
+"""Live feed: recorded AIT flows replayed as a stream (scripts/run_live.py), or real packets
+captured on a lab network (scripts/run_capture.py)."""
 from __future__ import annotations
 
 import pandas as pd
@@ -10,21 +11,26 @@ from sentinelai.dashboard.views.common import fetch, system
 
 def _status_panel(status: dict | None, counts: dict) -> None:
     if not status:
-        theme.empty("No live replay has written to this database. Start one with "
+        theme.empty("No live replay has written to this database. Start one (recorded flows, not packet capture) with "
                     "`python scripts/run_live.py --network fox --speed 60`, then open this dashboard with "
-                    "`python scripts/run_platform.py --network fox --runs outputs/live_stream`.")
+                    "`python scripts/run_platform.py --network fox --runs outputs/live_stream`. "
+                    "To capture real lab traffic instead, see docs/live_capture_lab.md.")
         return
     state_color = {"running": "#22C55E", "draining": "#EAB308", "finished": "#94A3B8"}.get(status["state"], "#64748B")
-    theme.html_block(theme.badge(f"Replay {status['state']}", state_color)
+    capture = status.get("source_kind") == "capture"
+    theme.html_block(theme.badge(f"{'Capture' if capture else 'Replay'} {status['state']}", state_color)
                      + theme.badge(f"Speed {status['speed'] if status['speed'] == 'max' else 'x' + str(status['speed'])}",
                                    "#38BDF8")
                      + theme.badge(f"Network {status['network']}", "#A78BFA"))
-    total = status["flows_total"] or 1
-    st.progress(min(1.0, status["flows_processed"] / total),
-                text=f"{status['flows_processed']:,} of {status['flows_total']:,} recorded flows replayed")
+    if capture:                     # no total: the traffic is still happening
+        st.markdown(f"**{status['flows_processed']:,}** flows captured and scored so far")
+    else:
+        total = status["flows_total"] or 1
+        st.progress(min(1.0, status["flows_processed"] / total),
+                    text=f"{status['flows_processed']:,} of {status['flows_total']:,} recorded flows replayed")
     c = st.columns(5)
     with c[0]:
-        theme.metric("Replay clock (event time)", theme.fmt_ts(status.get("replay_clock")) or "not available",
+        theme.metric("Capture clock" if capture else "Replay clock (event time)", theme.fmt_ts(status.get("replay_clock")) or "not available",
                      f"capture {theme.fmt_ts(status.get('first_event'))} to {theme.fmt_ts(status.get('last_event'))}")
     with c[1]:
         theme.metric("Flows per second", status.get("flows_per_s") or "not available", "wall clock")
@@ -35,8 +41,10 @@ def _status_panel(status: dict | None, counts: dict) -> None:
                      f"{counts.get('IncidentUpdate', 0):,} / {counts.get('Assessment', 0):,}",
                      "incident versions / assessments")
     with c[4]:
-        theme.metric("Max replay lag", f"{status.get('max_replay_lag_s', 0):.2f} s",
-                     "how far the pipeline fell behind the replay clock", "#EAB308")
+        theme.metric("Longest wait for a flow" if capture else "Max replay lag",
+                     f"{status.get('max_replay_lag_s', 0):.2f} s",
+                     "from a flow's first packet to its scoring" if capture
+                     else "how far the pipeline fell behind the replay clock", "#EAB308")
     st.caption(f"{status['note']} Last status update {theme.fmt_ts(status['updated_at'])}. "
                f"Rule threshold changes so far: {status.get('threshold_changes', 0)}. "
                f"Dispatcher errors: {status.get('dispatcher_errors', 0)}.")
@@ -76,8 +84,8 @@ def _feed() -> None:
 def render() -> None:
     sys_info = system()
     theme.header("Live Feed",
-                 "Recorded AIT Netflow records replayed as a live stream: each flow is scored as it arrives and "
-                 "the other agents react to every new message. This is a replay, not packet capture.")
+                 "Each flow is scored as it arrives and the other agents react to every new message. The line "
+                 "under the metrics says whether this run replays recorded AIT flows or captures real lab traffic.")
     theme.demo_banner(sys_info)
     auto = st.toggle("Refresh every 2 seconds", value=True, key="live-auto")
     if auto:

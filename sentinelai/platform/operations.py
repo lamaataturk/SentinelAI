@@ -77,7 +77,9 @@ class Operations:
                                    if m["message_type"] == "IncidentUpdate" else m.get("requested_by_reason"))})
         return {"status": status, "counts": counts, "recent_alerts": recent_alerts,
                 "recent_messages": recent_other,
-                "note": "A live run replays recorded AIT Netflow records as a stream; it is not packet capture."}
+                "note": ("Real packets captured on a lab network, turned into flows as they arrive."
+                         if (status or {}).get("source_kind") == "capture" else
+                         "A live run replays recorded AIT Netflow records as a stream; it is not packet capture.")}
 
     # ------------------------------------------------------------------ adaptive rules
     def rules(self) -> dict:
