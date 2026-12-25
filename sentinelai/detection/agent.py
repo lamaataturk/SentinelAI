@@ -11,7 +11,8 @@ import numpy as np
 import pandas as pd
 
 from sentinelai.detection.context import context_features, load_context_model
-from sentinelai.detection.rules import RULE_COLUMNS, apply_rules, rule_thresholds
+from sentinelai.detection.fusion import load_fusion_model
+from sentinelai.detection.rules import RULE_COLUMNS, _rule_matrix, apply_rules, rule_thresholds
 from sentinelai.contracts.messages import validate_message
 from sentinelai.platform.shared_memory import SharedMemory
 
@@ -182,6 +183,7 @@ class DetectionAgent:
         decision_policy="or",
         threshold_override=None,
         context_model_path=None,
+        fusion_model_path=None,
     ):
         self.bundle = load_model_bundle(model_path)
 
@@ -191,8 +193,25 @@ class DetectionAgent:
             else SharedMemory(str(memory))
         )
 
-        if decision_policy not in {"or", "and", "contextual"}:
-            raise ValueError("decision_policy must be 'or', 'and' or 'contextual'")
+        if decision_policy not in {"or", "and", "contextual", "fusion"}:
+            raise ValueError("decision_policy must be 'or', 'and', 'contextual' or 'fusion'")
+
+        # "fusion" (opt-in, docs/evaluation/fusion.md): a weighted vote or a stacked model
+        # combines the RF score with the rule decisions. "or" stays the default: no fusion
+        # method beat it on the held-out non-test networks.
+        self.fusion = None
+        if decision_policy == "fusion":
+            if fusion_model_path is None:
+                raise ValueError("decision_policy 'fusion' needs fusion_model_path")
+            if threshold_override is not None:
+                raise ValueError("threshold_override does not apply to the fusion policy")
+            self.fusion = load_fusion_model(fusion_model_path)
+            tuned_with = self.fusion.provenance.get("rule_thresholds")
+            in_use = rule_thresholds(self.bundle.get("rule_thresholds"))
+            if tuned_with is not None and rule_thresholds(tuned_with) != in_use:
+                raise ValueError("The fusion model was tuned with other rule thresholds than the RF bundle uses.")
+        elif fusion_model_path is not None:
+            raise ValueError("fusion_model_path is only used with decision_policy='fusion'")
 
         # "contextual" (opt-in, research result in docs/research/agent_intelligence_upgrade.md):
         # alert when the calibrated second-stage score, which adds past-only host and
@@ -291,6 +310,12 @@ class DetectionAgent:
             )
             context_scores = self.context_model.probability(features)
             flagged_rows = context_scores >= self.context_model.threshold
+        elif self.fusion is not None:
+            flagged_rows = self.fusion.predict(
+                probabilities, _rule_matrix(frame, self.bundle.get("rule_thresholds"))
+            )
+            # Flagged without a rule: the RF score is the evidence, even below the RF's own threshold.
+            rf_flags = rf_flags | (flagged_rows & ~rule_flags)
         else:
             flagged_rows = (
                 np.logical_or(rf_flags, rule_flags)

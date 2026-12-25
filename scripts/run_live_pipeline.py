@@ -57,9 +57,11 @@ def main(argv=None):
                     help="comma-separated IPs known to be outside the network (mapper context)")
     ap.add_argument("--dns-rule-match", choices=["all", "any"], default="any",
                     help="T1048 from detector DNS rules: any (default) or all (original rule), docs/frameworks/o3-mapper.md")
-    ap.add_argument("--decision-policy", choices=["or", "and", "contextual"], default="or",
+    ap.add_argument("--decision-policy", choices=["or", "and", "contextual", "fusion"], default="or",
                     help="Detection alert policy: or (default, published results), and, or contextual "
                          "(opt-in second stage, needs --context-model; docs/research/agent_intelligence_upgrade.md)")
+    ap.add_argument("--fusion-model", type=Path, default=None,
+                    help="with --decision-policy fusion: a JSON from configs/fusion (vote, majority or stacking)")
     ap.add_argument("--context-model", type=Path, default=None, help="context model bundle you trained yourself")
     ap.add_argument("--triage", action="store_true",
                     help="attach the advisory incident triage to every Assessment (severity is unchanged)")
@@ -82,7 +84,8 @@ def main(argv=None):
 
     t = time.perf_counter()
     alerts = DetectionAgent(args.model, memory, decision_policy=args.decision_policy,
-                            context_model_path=args.context_model).run(runtime)
+                            context_model_path=args.context_model,
+                            fusion_model_path=args.fusion_model).run(runtime)
     timing["detection_s"] = round(time.perf_counter() - t, 1)
     print(f"Detection Agent: {len(alerts):,} alerts from {len(table):,} flows ({timing['detection_s']} s)")
 
