@@ -104,6 +104,7 @@ class ReportingAgent:
             missing_alerts,
             request_id,
             export_name=export_name,
+            reviews=self._reviews(memory, assessment_id),
         )
         report += "\n## 11. Evidence Validation\n\n"
         report += "- Stored-message validation: Passed\n"
@@ -128,6 +129,19 @@ class ReportingAgent:
         return path
 
     @staticmethod
+    def _reviews(memory, assessment_id):
+        """The analyst's latest decision per recommendation index, from the human_reviews table
+        in the same shared-memory file (empty when there is no table or no decision)."""
+        db_path = getattr(memory, "db_path", None)
+        if db_path is None:
+            return {}
+        from sentinelai.platform.reviews import ReviewStore
+        try:
+            return ReviewStore(db_path).current(assessment_id)
+        except Exception:                       # a report must not fail on the review table
+            return {}
+
+    @staticmethod
     def _containment_section(memory, incident_id):
         """Section 12 (only when the Response Agent acted): the simulated containment report."""
         text = containment_report(memory, incident_id)
@@ -145,6 +159,7 @@ class ReportingAgent:
         missing_alerts,
         request_id,
         export_name=None,
+        reviews=None,
     ):
 
         incident_id = incident["incident_id"]
@@ -197,7 +212,7 @@ class ReportingAgent:
         lines.extend(self._risk_section(assessment, assessment_ref))
 
         return "\n".join(self._closing_sections(
-            lines, incident, assessment, missing_alerts, incident_ref, assessment_ref
+            lines, incident, assessment, missing_alerts, incident_ref, assessment_ref, reviews or {}
         )) + "\n"
 
     @staticmethod
@@ -342,8 +357,11 @@ class ReportingAgent:
         return lines
 
     @staticmethod
-    def _closing_sections(lines, incident, assessment, missing_alerts, incident_ref, assessment_ref):
-        """Sections 7 to 10, appended to lines."""
+    def _closing_sections(lines, incident, assessment, missing_alerts, incident_ref, assessment_ref,
+                          reviews=None):
+        """Sections 7 to 10, appended to lines. reviews: the latest analyst decision per
+        recommendation index (ReviewStore.current), shown with the recommendation it decides."""
+        reviews = reviews or {}
         lines.extend([
             "",
             "## 7. Defensive Recommendations",
@@ -353,7 +371,8 @@ class ReportingAgent:
         if not assessment["recommendations"]:
             lines.append("No recommendations recorded.")
 
-        for recommendation in assessment["recommendations"]:
+        decided = []
+        for index, recommendation in enumerate(assessment["recommendations"]):
             lines.extend([
                 f"- Suggested action: "
                 f"{recommendation['action']} {assessment_ref}",
@@ -361,11 +380,28 @@ class ReportingAgent:
                 f"{recommendation['reason']} {assessment_ref}",
                 "  - Human approval required: Yes",
             ])
+            review = reviews.get(index)
+            if review and review.get("recommendation_action") in (None, recommendation["action"]):
+                decided.append((recommendation, review))
+                lines.append(f"  - Analyst decision: {review['decision']} by "
+                             f"{review.get('analyst') or 'an unnamed analyst'} at {review['reviewed_at']}"
+                             + (f" ({review['comment']})" if review.get("comment") else "")
+                             + f" [Review: {review['review_id']}]")
+            else:
+                lines.append("  - Analyst decision: pending")
+
+        total = len(assessment["recommendations"])
+        if reviews and total:
+            pending = total - len(decided)
+            status = ("reviewed" if pending == 0 else "partially reviewed") + \
+                f" ({len(decided)} of {total} decided, {pending} pending)"
+            status_line = f"**Review status:** {status} [Human review]"
+        else:
+            status_line = f"**Review status:** {assessment['review_status']} {assessment_ref}"
 
         lines.extend([
             "",
-            f"**Review status:** "
-            f"{assessment['review_status']} {assessment_ref}",
+            status_line,
             "",
             "## 8. Uncertainty and Missing Evidence",
             "",
@@ -395,5 +431,14 @@ class ReportingAgent:
             "A human analyst must review the evidence before "
             "making a final determination or approving actions.",
         ])
+        if decided:
+            lines.extend(["", "Analyst decisions recorded when this report was generated:", ""])
+            for recommendation, review in decided:
+                lines.append(f"- {recommendation['action']}: {review['decision']} by "
+                             f"{review.get('analyst') or 'an unnamed analyst'} at {review['reviewed_at']}"
+                             + (f". Comment: {review['comment']}" if review.get("comment") else "")
+                             + f" [Review: {review['review_id']}]")
+        else:
+            lines.extend(["", "No analyst decision had been recorded when this report was generated."])
 
         return lines

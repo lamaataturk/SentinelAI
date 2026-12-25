@@ -421,13 +421,14 @@ def investigate_incident(incident: dict, alerts: list[dict], findings: list[dict
     if indicators["candidate_techniques"]:
         parts.append("mapper candidates " + ", ".join(f"{t.get('technique_id')} ({t.get('support')})"
                                                       for t in indicators["candidate_techniques"]))
-    parts.append(f"behavioural support: {support}")
+    parts.append(f"LOF behavioural-finding support: {support}")
     conclusion = _stmt("hypothesis", "Workflow summary, to be confirmed by an analyst: " + "; ".join(parts) + ".",
                        [f"incident:{incident['incident_id']}"], status="workflow_summary", uncertainty=level,
                        uncertainty_reasons=(["NetFlow only: no payload, DNS names, endpoint or authentication data"]
                                             + ([] if corroborated else ["one detector only, not corroborated by a second source"])
                                             + (["some incident alerts are missing from the store"] if missing_alerts else [])
-                                            + (["behavioural findings unavailable"] if not findings_available else [])
+                                            + (["LOF behavioural findings unavailable (no findings file; Isolation Forest anomaly "
+                                                  "signals are reported separately)"] if not findings_available else [])
                                             + (["related findings are thin (single window / few flows)"]
                                                if candidates and all(f["category"] == "insufficient_evidence" for f in candidates) else [])))
     conclusions = [_stmt("analyst_conclusion", f"Analyst decision '{r['decision']}' on {r['recommendation_ref']}"

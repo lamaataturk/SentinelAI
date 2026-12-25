@@ -86,7 +86,7 @@ def action_id_for(incident_id: str, action: str, target: str | None) -> str:
 
 def undo_instructions(action: str, target: str | None, action_id: str) -> str:
     return (UNDO_TEXT[action].format(target=target) +
-            f" Dashboard: Containment page, action {action_id}, button Undo; "
+            f" Dashboard: Response & Control page, action {action_id}, button Undo; "
             f"API: POST /api/containment/{action_id}/undo. Only simulated tables change; "
             "the real network was never touched.")
 
@@ -391,6 +391,26 @@ def action_states(messages: list[dict]) -> dict[str, dict]:
     return states
 
 
+def _main_hosts(memory, incident: dict, states: dict, limit: int = 8) -> str:
+    """The incident's main hosts: containment targets first, then the IPs with the most alerts
+    (not the first IPs in alphabetical order, which for a scan are just its targets)."""
+    ips = incident["entities"].get("ips", [])
+    if not ips:
+        return "none recorded"
+    known = set(ips)
+    targets = [s["latest"]["target"]["value"] for s in states.values()
+               if (s["latest"].get("target") or {}).get("value") in known]
+    wanted = set(incident["alert_ids"])
+    counts = Counter()
+    for alert in memory.read("Alert"):
+        if alert["message_id"] in wanted:
+            for ip in {alert.get("src_ip"), alert.get("dst_ip"), alert.get("host_ip")} & known:
+                counts[ip] += 1
+    ranked = list(dict.fromkeys(targets + [ip for ip, _ in counts.most_common()] + ips))
+    shown = ", ".join(f"{ip} ({counts[ip]:,} alerts)" if counts[ip] else ip for ip in ranked[:limit])
+    return shown + (f" and {len(ranked) - limit:,} more" if len(ranked) > limit else "")
+
+
 def containment_report(memory, incident_id: str) -> str | None:
     """Short Markdown report: detected, severity and why, actions and when, how to undo.
 
@@ -412,7 +432,7 @@ def containment_report(memory, incident_id: str) -> str | None:
                                if t["support"] != "unmapped") or "no evidence-backed technique"
         lines += [f"- {len(incident['alert_ids']):,} alerts on network {incident['network']} from "
                   f"{incident['start_time']} to {incident['end_time']} (version {incident['version']}). {inc_ref}",
-                  f"- Hosts: {', '.join(incident['entities'].get('ips', [])[:8]) or 'none recorded'}. {inc_ref}",
+                  f"- Hosts: {_main_hosts(memory, incident, states)}. {inc_ref}",
                   f"- Possible techniques: {techniques}. {inc_ref}"]
     lines += ["", "## Severity and why", ""]
     if assessment is not None:
@@ -438,7 +458,7 @@ def containment_report(memory, incident_id: str) -> str | None:
                          f"[Containment: {latest['message_id']}]")
         elif latest["operation"] == "hold":
             lines.append(f"- {state['action_id']} ({latest['action']}): not applied yet; confirm or decline "
-                         f"it on the Containment page. [Containment: {latest['message_id']}]")
+                         f"it on the Response & Control page. [Containment: {latest['message_id']}]")
         else:
             lines.append(f"- {state['action_id']} ({latest['action']}): {latest['undo']} "
                          f"[Containment: {latest['message_id']}]")

@@ -6,10 +6,14 @@ import streamlit as st
 
 from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.client import ApiError
-from sentinelai.dashboard.views.common import client, fetch, system
+from sentinelai.dashboard.views.common import analyst_input, client, fetch, system
 
 
 def _submit(assessment: dict, rec: dict, decision: str, comment: str, analyst: str) -> None:
+    if not (analyst or "").strip():
+        st.session_state["rv-flash"] = ("error", "Decision not recorded: enter your analyst name first, so the "
+                                        "audit log records who decided.")
+        return
     payload = {
         "assessment_id": assessment["message_id"],
         "recommendation_index": rec["index"],
@@ -43,37 +47,44 @@ def _recommendation(assessment: dict, rec: dict, analyst: str) -> None:
                 + theme.chip(rec["recommendation_ref"])
             )
         with c2:
+            decided = bool(rec["review"])
             theme.html_block(theme.decision_badge(rec["review_decision"])
-                             + theme.badge("Needs human approval", "#94A3B8"))
-            if rec["review"]:
+                             + ("" if decided else theme.badge("Needs human approval", "#94A3B8")))
+            if decided:
                 r = rec["review"]
                 theme.html_block(f"<div class='sx-muted'>{theme.esc(theme.fmt_ts(r['reviewed_at']))}"
-                                 f"{' · ' + theme.esc(r['analyst']) if r['analyst'] else ''}</div>")
+                                 f"{' · ' + theme.esc(r['analyst']) if r['analyst'] else ''}</div>"
+                                 + (f"<div class='sx-muted'>“{theme.esc(r['comment'])}”</div>" if r.get("comment") else ""))
         with st.form(f"rv-form-{key}", clear_on_submit=True, border=False):
             comment = st.text_area("Analyst comment (optional)", key=f"rv-comment-{key}", height=70,
                                    max_chars=2000, placeholder="Why you approve or reject this advice")
-            b1, b2, _ = st.columns([1, 1, 4])
-            approve = b1.form_submit_button("Approve", type="primary")
-            reject = b2.form_submit_button("Reject")
+            b1, b2, _ = st.columns([1.3, 1.3, 3.4])
+            decision = (rec["review"] or {}).get("decision")
+            approve = b1.form_submit_button("Change to approve" if decision == "rejected" else "Approve",
+                                            type="primary", disabled=decision == "approved")
+            reject = b2.form_submit_button("Change to reject" if decision == "approved" else "Reject",
+                                           disabled=decision == "rejected")
         if approve or reject:
             _submit(assessment, rec, "approved" if approve else "rejected", comment, analyst)
             st.rerun()
 
 
-def render() -> None:
+def render(incident_id: str | None = None, embedded: bool = False) -> None:
+    """All assessments, or (incident_id given) one incident's review inside the incident workspace."""
     sys_info = system()
-    theme.header("Human Review",
-                 "Approve or reject each defensive recommendation. A decision is only recorded; "
-                 "SentinelAI never carries out an action.")
-    theme.demo_banner(sys_info)
+    if not embedded:
+        theme.header("Human Review",
+                     "Approve or reject each defensive recommendation. A decision is only recorded; "
+                     "SentinelAI never carries out an action.")
+        theme.demo_banner(sys_info)
     if flash := st.session_state.pop("rv-flash", None):
         (st.success if flash[0] == "success" else st.error)(flash[1])
 
     c1, c2 = st.columns([2, 3])
     with c1:
-        analyst = st.text_input("Analyst name (self-reported, not authenticated)", key="rv-analyst",
-                                max_chars=100)
-    assessments = [a for a in fetch("/api/assessments", current_only="true", max_refs=30)["items"] if a["recommendations"]]
+        analyst = analyst_input("rv-analyst")
+    assessments = [a for a in fetch("/api/assessments", current_only="true", max_refs=30)["items"] if a["recommendations"]
+                   and (incident_id is None or a["incident_id"] == incident_id)]
     if not assessments:
         theme.empty("No current assessment has recommendations to review.")
     else:
@@ -107,14 +118,14 @@ def render() -> None:
                              + (f" <span class='sx-muted'>… and {a['evidence_refs_total'] - len(a['evidence_refs']):,} more</span>"
                                 if a["evidence_refs_total"] > len(a["evidence_refs"]) else "") + "</div>")
 
-            if st.button("Open the incident behind these recommendations", key="rv-open-inc"):
+            if not incident_id and st.button("Open the incident behind these recommendations", key="rv-open-inc"):
                 nav.go("incidents", incident_id=a["incident_id"])
 
         for rec in a["recommendations"]:
             _recommendation(a, rec, analyst)
 
     theme.section("Decision history (audit log)")
-    history = fetch("/api/reviews")["items"]
+    history = fetch("/api/reviews", incident_id=incident_id)["items"]
     if not history:
         theme.empty("No decisions recorded yet.")
         return

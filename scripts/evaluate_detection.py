@@ -47,6 +47,11 @@ def main(argv=None):
 
     bundles = {"RF no IP (deployed)": args.models / "malak_random_forest.joblib",
                "RF with IP": args.models / "malak_random_forest_with_ip.joblib"}
+    missing = [name for name, path in bundles.items() if not path.is_file()]
+    if "RF no IP (deployed)" in missing:
+        raise SystemExit(f"the deployed model bundle is missing: {bundles['RF no IP (deployed)']}")
+    for name in missing:            # an optional comparison bundle that was not kept: say so, do not invent it
+        print(f"not evaluated: {name} (no bundle at {bundles.pop(name)})")
     test = load_feature_tables([args.data / f"features_{n}.csv.gz" for n in NETWORK_SPLIT["test"]])
     y = test["label"].to_numpy()
     nets = test["network"].astype(str).to_numpy()
@@ -96,14 +101,20 @@ def main(argv=None):
     pd.DataFrame(fp).sort_values("flows", ascending=False).to_csv(out / "false_positives_by_type.csv", index=False)
     (out / "leakage_audit.json").write_text(json.dumps(audit, indent=2) + "\n")
 
-    # Cross-check with the pipeline's comparison table (same models, same rows).
-    m6 = pd.read_csv(args.models / "m6_three_way_comparison.csv").set_index("approach")
-    checks = {"RF no IP (deployed)": "RF-only (no IP inputs)", "RF with IP": "RF-only (with IP inputs)",
-              "Rules-only (tuned)": "Rules-only (tuned on the non-test networks)"}
+    # Cross-check with the pipeline's comparison table (same models, same rows), when it was kept.
     totals = confusion[confusion["network"] == "ALL TEST"].set_index("approach")
-    for ours, theirs in checks.items():
-        same = all(int(totals.loc[ours, k]) == int(m6.loc[theirs, k]) for k in ("tn", "fp", "fn", "tp"))
-        print(f"{ours:22s} matches M-6 '{theirs}': {same}")
+    m6_path = args.models / "m6_three_way_comparison.csv"
+    if m6_path.is_file():
+        m6 = pd.read_csv(m6_path).set_index("approach")
+        checks = {"RF no IP (deployed)": "RF-only (no IP inputs)", "RF with IP": "RF-only (with IP inputs)",
+                  "Rules-only (tuned)": "Rules-only (tuned on the non-test networks)"}
+        for ours, theirs in checks.items():
+            if ours not in totals.index:
+                continue
+            same = all(int(totals.loc[ours, k]) == int(m6.loc[theirs, k]) for k in ("tn", "fp", "fn", "tp"))
+            print(f"{ours:22s} matches M-6 '{theirs}': {same}")
+    else:
+        print(f"no {m6_path.name}: the M-6 cross-check was skipped")
     with pd.option_context("display.width", 200, "display.max_columns", 20):
         print(totals[["precision", "recall", "f1", "false_positive_rate", "tn", "fp", "fn", "tp"]].round(4))
     print(f"written: {out}")
