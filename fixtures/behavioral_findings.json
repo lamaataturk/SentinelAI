@@ -1,0 +1,387 @@
+{
+ "demonstration": true,
+ "notice": "DEMONSTRATION behavioural findings for Demo Mode. Scores are illustrative; evidence references point at the stored fixture flows and alerts.",
+ "findings": [
+  {
+   "finding_id": "fnd-demo-0001",
+   "kind": "behavioral_anomaly",
+   "network": "fixture-net",
+   "source_host": "203.0.113.66",
+   "time_window": {
+    "start": "2026-01-10T08:00:00Z",
+    "end": "2026-01-10T08:30:00Z",
+    "windows": 2,
+    "sustained": true
+   },
+   "destinations": {
+    "distinct_hosts": 2,
+    "top_hosts": [
+     {
+      "ip": "10.0.1.20",
+      "flows": 6
+     },
+     {
+      "ip": "10.0.1.25",
+      "flows": 1
+     }
+    ],
+    "distinct_ports": 4,
+    "top_ports": [
+     {
+      "port": 80,
+      "flows": 4
+     },
+     {
+      "port": 22,
+      "flows": 1
+     },
+     {
+      "port": 8080,
+      "flows": 1
+     },
+     {
+      "port": 25,
+      "flows": 1
+     }
+    ]
+   },
+   "services": {
+    "tcp": 7
+   },
+   "supporting_flows": 7,
+   "behavior": {
+    "peak_window_start": "2026-01-10T08:00:00Z",
+    "deviations": [
+     {
+      "feature": "distinct_dst_ports",
+      "robust_z": 41.3,
+      "direction": "higher than usual"
+     },
+     {
+      "feature": "new_dst_port_share",
+      "robust_z": 18.0,
+      "direction": "higher than usual"
+     },
+     {
+      "feature": "mean_bytes_per_flow",
+      "robust_z": -2.1,
+      "direction": "lower than usual"
+     }
+    ]
+   },
+   "anomaly_score": {
+    "peak": 14.2,
+    "threshold": 5.057
+   },
+   "evidence_refs": [
+    "flow:f-000021",
+    "flow:f-000022",
+    "flow:f-000023",
+    "flow:f-000024",
+    "flow:f-000025",
+    "flow:f-000026",
+    "flow:f-000027"
+   ],
+   "alert_refs": [
+    "alert-0001",
+    "alert-0002",
+    "alert-0003",
+    "alert-0004",
+    "alert-0005",
+    "alert-0006"
+   ],
+   "detection_overlap": {
+    "alerted_flows": 7,
+    "share": 1.0,
+    "by_detector": {
+     "hybrid": 3,
+     "rf": 4
+    },
+    "rules": {
+     "R-MANY-PORTS-5MIN": 3
+    }
+   },
+   "incident_refs": [
+    "inc-0001"
+   ],
+   "category": "explained_by_alerts",
+   "category_reason": "100% of supporting flows are already alerted (alert-0001, alert-0002, alert-0003, alert-0004, alert-0005, alert-0006)",
+   "peer_hosts_same_pattern": 1,
+   "confidence": "high",
+   "uncertainty": [
+    "NetFlow only: no payload, DNS query, endpoint or authentication evidence"
+   ],
+   "investigation_status": "unreviewed",
+   "model": {
+    "behavior_version": "behavior-1.0",
+    "window_scorer": "Window LOF (12 feat.)",
+    "window_threshold_source": "santos F1",
+    "trained_on": [
+     "russellmitchell",
+     "shaw"
+    ],
+    "detection_source": "stored alerts in sentinelai_demo.db",
+    "demonstration": true,
+    "note": "DEMONSTRATION finding written for Demo Mode (fixtures/behavioral_findings.json). The anomaly score and deviations are illustrative, not LOF output; the flows, alerts and incidents it cites are the stored fixture records."
+   }
+  },
+  {
+   "finding_id": "fnd-demo-0002",
+   "kind": "behavioral_anomaly",
+   "network": "fixture-net",
+   "source_host": "10.0.1.20",
+   "time_window": {
+    "start": "2026-01-10T08:30:00Z",
+    "end": "2026-01-10T09:00:00Z",
+    "windows": 2,
+    "sustained": true
+   },
+   "destinations": {
+    "distinct_hosts": 1,
+    "top_hosts": [
+     {
+      "ip": "10.0.1.53",
+      "flows": 2
+     }
+    ],
+    "distinct_ports": 1,
+    "top_ports": [
+     {
+      "port": 53,
+      "flows": 2
+     }
+    ]
+   },
+   "services": {
+    "dns": 2
+   },
+   "supporting_flows": 2,
+   "behavior": {
+    "peak_window_start": "2026-01-10T08:30:00Z",
+    "deviations": [
+     {
+      "feature": "dns_flows",
+      "robust_z": 25.4,
+      "direction": "higher than usual"
+     },
+     {
+      "feature": "bytes_total",
+      "robust_z": 6.8,
+      "direction": "higher than usual"
+     }
+    ]
+   },
+   "anomaly_score": {
+    "peak": 9.6,
+    "threshold": 5.057
+   },
+   "evidence_refs": [
+    "flow:f-000028",
+    "flow:f-000029"
+   ],
+   "alert_refs": [
+    "alert-0007",
+    "alert-0008"
+   ],
+   "detection_overlap": {
+    "alerted_flows": 2,
+    "share": 1.0,
+    "by_detector": {
+     "hybrid": 2
+    },
+    "rules": {
+     "R-DNS-VOLUME-HIGH": 2,
+     "R-DNS-LARGE-QUERY": 2
+    }
+   },
+   "incident_refs": [
+    "inc-0001"
+   ],
+   "category": "explained_by_alerts",
+   "category_reason": "100% of supporting flows are already alerted (alert-0007, alert-0008)",
+   "peer_hosts_same_pattern": 1,
+   "confidence": "high",
+   "uncertainty": [
+    "NetFlow only: no payload, DNS query, endpoint or authentication evidence"
+   ],
+   "investigation_status": "unreviewed",
+   "model": {
+    "behavior_version": "behavior-1.0",
+    "window_scorer": "Window LOF (12 feat.)",
+    "window_threshold_source": "santos F1",
+    "trained_on": [
+     "russellmitchell",
+     "shaw"
+    ],
+    "detection_source": "stored alerts in sentinelai_demo.db",
+    "demonstration": true,
+    "note": "DEMONSTRATION finding written for Demo Mode (fixtures/behavioral_findings.json). The anomaly score and deviations are illustrative, not LOF output; the flows, alerts and incidents it cites are the stored fixture records."
+   }
+  },
+  {
+   "finding_id": "fnd-demo-0003",
+   "kind": "behavioral_anomaly",
+   "network": "fixture-net",
+   "source_host": "10.0.2.15",
+   "time_window": {
+    "start": "2026-01-10T08:15:00Z",
+    "end": "2026-01-10T08:30:00Z",
+    "windows": 1,
+    "sustained": true
+   },
+   "destinations": {
+    "distinct_hosts": 1,
+    "top_hosts": [
+     {
+      "ip": "10.0.1.53",
+      "flows": 5
+     }
+    ],
+    "distinct_ports": 1,
+    "top_ports": [
+     {
+      "port": 53,
+      "flows": 5
+     }
+    ]
+   },
+   "services": {
+    "dns": 5
+   },
+   "supporting_flows": 5,
+   "behavior": {
+    "peak_window_start": "2026-01-10T08:15:00Z",
+    "deviations": [
+     {
+      "feature": "dns_flows",
+      "robust_z": 7.9,
+      "direction": "higher than usual"
+     },
+     {
+      "feature": "udp_share",
+      "robust_z": 4.2,
+      "direction": "higher than usual"
+     }
+    ]
+   },
+   "anomaly_score": {
+    "peak": 6.3,
+    "threshold": 5.057
+   },
+   "evidence_refs": [
+    "flow:f-000012",
+    "flow:f-000014",
+    "flow:f-000016",
+    "flow:f-000018",
+    "flow:f-000020"
+   ],
+   "alert_refs": [],
+   "detection_overlap": {
+    "alerted_flows": 0,
+    "share": 0.0,
+    "by_detector": {},
+    "rules": {}
+   },
+   "incident_refs": [],
+   "category": "unexplained_suspicious",
+   "category_reason": "no detection covers it (0 of 5 flows alerted) and the pattern is specific to this host",
+   "peer_hosts_same_pattern": 1,
+   "confidence": "medium",
+   "uncertainty": [
+    "NetFlow only: no payload, DNS query, endpoint or authentication evidence",
+    "DEMONSTRATION: the fixture labels call these flows ordinary DNS; an analyst would review and likely close it"
+   ],
+   "investigation_status": "unreviewed",
+   "model": {
+    "behavior_version": "behavior-1.0",
+    "window_scorer": "Window LOF (12 feat.)",
+    "window_threshold_source": "santos F1",
+    "trained_on": [
+     "russellmitchell",
+     "shaw"
+    ],
+    "detection_source": "stored alerts in sentinelai_demo.db",
+    "demonstration": true,
+    "note": "DEMONSTRATION finding written for Demo Mode (fixtures/behavioral_findings.json). The anomaly score and deviations are illustrative, not LOF output; the flows, alerts and incidents it cites are the stored fixture records."
+   }
+  },
+  {
+   "finding_id": "fnd-demo-0004",
+   "kind": "behavioral_anomaly",
+   "network": "fixture-net",
+   "source_host": "10.0.2.15",
+   "time_window": {
+    "start": "2026-01-10T08:00:00Z",
+    "end": "2026-01-10T08:15:00Z",
+    "windows": 1,
+    "sustained": false
+   },
+   "destinations": {
+    "distinct_hosts": 1,
+    "top_hosts": [
+     {
+      "ip": "10.0.1.25",
+      "flows": 1
+     }
+    ],
+    "distinct_ports": 1,
+    "top_ports": [
+     {
+      "port": 993,
+      "flows": 1
+     }
+    ]
+   },
+   "services": {
+    "tcp": 1
+   },
+   "supporting_flows": 1,
+   "behavior": {
+    "peak_window_start": "2026-01-10T08:00:00Z",
+    "deviations": [
+     {
+      "feature": "new_dst_port_share",
+      "robust_z": 9.0,
+      "direction": "higher than usual"
+     }
+    ]
+   },
+   "anomaly_score": {
+    "peak": 5.4,
+    "threshold": 5.057
+   },
+   "evidence_refs": [
+    "flow:f-000001"
+   ],
+   "alert_refs": [],
+   "detection_overlap": {
+    "alerted_flows": 0,
+    "share": 0.0,
+    "by_detector": {},
+    "rules": {}
+   },
+   "incident_refs": [],
+   "category": "insufficient_evidence",
+   "category_reason": "one window and 1 flow(s)",
+   "peer_hosts_same_pattern": 1,
+   "confidence": "low",
+   "uncertainty": [
+    "seen in a single 15-minute window only",
+    "NetFlow only: no payload, DNS query, endpoint or authentication evidence"
+   ],
+   "investigation_status": "unreviewed",
+   "model": {
+    "behavior_version": "behavior-1.0",
+    "window_scorer": "Window LOF (12 feat.)",
+    "window_threshold_source": "santos F1",
+    "trained_on": [
+     "russellmitchell",
+     "shaw"
+    ],
+    "detection_source": "stored alerts in sentinelai_demo.db",
+    "demonstration": true,
+    "note": "DEMONSTRATION finding written for Demo Mode (fixtures/behavioral_findings.json). The anomaly score and deviations are illustrative, not LOF output; the flows, alerts and incidents it cites are the stored fixture records."
+   }
+  }
+ ]
+}

@@ -67,6 +67,19 @@ class Insights:
             source_summary = Path(source_dir) / "all3_live_summary.json" if source_dir else None
             if source_summary and source_summary.is_file():
                 source = json.loads(source_summary.read_text(encoding="utf-8"))
+        stream = None
+        stream_path = db.parent / "live_summary.json"       # written by scripts/run_live.py (streaming replay)
+        if summary is None and source is None and stream_path.is_file():
+            data = json.loads(stream_path.read_text(encoding="utf-8"))
+            status = data.get("status") if isinstance(data.get("status"), dict) else {}
+            stream = {"flows": status.get("flows_processed") or (data.get("streaming_window_check") or {}).get("flows_compared"),
+                      "features": data.get("source"), "model": data.get("model"),
+                      # the streaming run's dispatcher plays the orchestrator's role
+                      "dispatcher": status.get("dispatcher") if isinstance(status.get("dispatcher"), dict) else None,
+                      "dispatcher_errors": len(data["dispatcher_errors"]) if isinstance(data.get("dispatcher_errors"), list)
+                      else status.get("dispatcher_errors"),
+                      "timing": {k: data[k] for k in ("wall_s", "detection_busy_s", "dispatcher_busy_s")
+                                 if isinstance(data.get(k), (int, float))} or None}
         newest = oldest = None
         conn = connect_readonly(db)
         if conn is not None:
@@ -87,14 +100,15 @@ class Insights:
             "first_message_at": oldest,
             "last_message_at": newest,
             "summary_available": summary is not None,
-            "flows_processed": (summary or source or {}).get("flows"),
-            "features_file": (summary or source or {}).get("features"),
-            "model_file": (summary or source or {}).get("model"),
+            "flows_processed": (summary or source or stream or {}).get("flows"),
+            "features_file": (summary or source or stream or {}).get("features"),
+            "model_file": (summary or source or stream or {}).get("model"),
             "derived_from_run": str(Path((summary or source or {}).get("database", "")).parent) if source else None,
             "dns_rule_match": summary.get("dns_rule_match") if summary else None,
-            "pipeline_timing_seconds": summary.get("timing") if summary else None,
-            "orchestrator": summary.get("orchestrator") if summary else None,
-            "orchestrator_errors": len(summary.get("orchestrator_errors", [])) if summary else None,
+            "pipeline_timing_seconds": summary.get("timing") if summary else (stream or {}).get("timing"),
+            "orchestrator": summary.get("orchestrator") if summary else (stream or {}).get("dispatcher"),
+            "orchestrator_errors": len(summary.get("orchestrator_errors", [])) if summary
+            else (stream or {}).get("dispatcher_errors"),
         }
 
     # ------------------------------------------------------------------ flows
@@ -118,6 +132,9 @@ class Insights:
 
     def flow(self, flow_id: str) -> dict | None:
         """The original flow's feature row, or None when no feature file holds it."""
+        if self.service.settings.mode == "lab":
+            from sentinelai.lab.runner import lab_flow
+            return lab_flow(self.service.settings.db_path, flow_id)
         source = self.service.settings.flows_csv
         if source is not None and Path(source).is_file():
             network = "__file__"                      # one configured file holds every flow
@@ -199,6 +216,9 @@ class Insights:
     # ------------------------------------------------------------------ evaluation
     def evaluation(self) -> dict:
         d = EVALUATION_DIR
+        demo = self.service.settings.mode == "demo"
+        if demo:      # Demo Mode: the fixture alerts scored against the fixture labels (init_demo.py)
+            d = Path(self.service.settings.db_path).parent
         audit = d / "evaluation" / "incident_severity_audit.json"
         decision = d / "model_families" / "decision.json"
         out = {
@@ -220,4 +240,9 @@ class Insights:
             "severity_audit": json.loads(audit.read_text()) if audit.is_file() else None,
         }
         out["available"] = any(v for k, v in out.items() if k not in ("uses_ground_truth", "note"))
+        out["demonstration"] = demo
+        if demo:
+            out["note"] = ("DEMONSTRATION: the hand-written fixture alerts scored against the labels of the 32 "
+                           "invented fixture flows. It shows how the evaluation is computed; it is NOT the trained "
+                           "Random Forest's performance (Live mode shows that). The agents never read labels.")
         return out

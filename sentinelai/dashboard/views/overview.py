@@ -11,6 +11,13 @@ from sentinelai.dashboard.views.common import fetch, system
 METHODS = {"rf": "Random Forest", "rules": "rules", "hybrid": "both", "ids": "IDS", "context": "host context"}
 
 
+
+def _file_name(path) -> str:
+    """Only the file name: run summaries can hold absolute paths of the machine that made them."""
+    if not path:
+        return "Not available"
+    return str(path).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
 def _severity_chart(distribution: dict) -> alt.Chart:
     rows = [{"severity": s, "incidents": distribution.get(s, 0)} for s in theme.SEVERITY_ORDER]
     return alt.Chart(pd.DataFrame(rows)).mark_bar(cornerRadiusEnd=2, height=16).encode(
@@ -25,7 +32,7 @@ def _severity_chart(distribution: dict) -> alt.Chart:
 
 def _activity_chart(activity: dict) -> alt.Chart:
     df = pd.DataFrame(activity["items"])
-    df["start"] = pd.to_datetime(df["start"])
+    df["start"] = pd.to_datetime(df["start"], format="ISO8601")
     minutes = activity["bucket_minutes"]
     unit = f"{minutes} min" if minutes < 60 else (f"{minutes // 60} h" if minutes < 1440 else f"{minutes // 1440} day")
     return alt.Chart(df).mark_bar(color=theme.CHART_COLORS[1]).encode(
@@ -40,6 +47,45 @@ def validation_note(validation: dict) -> str:
     return "evidence check passed" if validation["valid"] else f"{len(validation['errors'])} evidence problem(s)"
 
 
+AGENT_MESSAGES = [("Detection Agent", ("Alert",)), ("Investigation Agent", ("IncidentUpdate",)),
+                  ("Response Agent", ("Assessment", "ContainmentAction")), ("Reporting Agent", ("ReportRequest",))]
+
+
+def _decisions_and_agents(run: dict) -> None:
+    """Pending analyst decisions and what each agent has written (stored message counts only)."""
+    left, right = st.columns([3, 2])
+    with left:
+        theme.section("Pending decisions")
+        pending = fetch("/api/reviews/pending")
+        containment = fetch("/api/containment")["items"]
+        waiting = [i for i in containment if i["status"] == "waiting for confirmation"]
+        theme.html_block(theme.badge(f"{pending['total']} recommendation(s) to review", "#EAB308")
+                         + theme.badge(f"{len(waiting)} simulated action(s) to confirm", "#FBBF24")
+                         + theme.badge(f"{sum(i['status'] == 'active' for i in containment)} active simulated action(s)",
+                                       "#F87171"))
+        for rec in pending["items"][:4]:
+            theme.html_block(f"<div class='sx-tl-text'>• <b>{theme.esc(rec['action'])}</b> "
+                             f"<span class='sx-muted'>{theme.esc(rec['incident_id'])} · {theme.esc(rec['severity'])}"
+                             f"</span></div>")
+        for item in waiting[:3]:
+            theme.html_block(f"<div class='sx-tl-text'>• confirm <b>{theme.esc(item['action'])}</b> on "
+                             f"{theme.esc(item['target']['value'])} <span class='sx-muted'>{theme.esc(item['incident_id'])}"
+                             f"</span></div>")
+        if pending["total"] or waiting:
+            st.button("Open approvals", key="ov-approvals", on_click=nav.go, args=("approvals",))
+    with right:
+        theme.section("Agent status")
+        live = fetch("/api/live", limit=1)
+        counts = live.get("counts") or {}
+        status = live.get("status") or {}
+        rows = [(name, ", ".join(f"{counts.get(t, 0):,} {t}" for t in types)) for name, types in AGENT_MESSAGES]
+        rows.append(("Live replay", f"{status['state']} · {status.get('flows_processed', 0):,} of "
+                     f"{status.get('flows_total', 0):,} flows · network {status.get('network')}"
+                     if status else "no live replay recorded in this database"))
+        rows.append(("Last agent message", theme.fmt_ts(run.get("last_message_at")) or "Not available"))
+        theme.kv(rows)
+
+
 def render() -> None:
     sys_info = system()
     theme.header("Security Operations Overview",
@@ -48,7 +94,6 @@ def render() -> None:
     for warning in sys_info.get("warnings", []):
         theme.banner(warning, "info")
     run = fetch("/api/run")
-    theme.run_bar(run)
 
     stats = fetch("/api/stats")
     validation = fetch("/api/validation")
@@ -76,11 +121,17 @@ def render() -> None:
         ("6 · Analyst", "Pending decisions", f"{stats['recommendations_pending']:,}",
          f"{stats['recommendations_approved']} approved · {stats['recommendations_rejected']} rejected", "#EAB308"),
     ])
-    if orchestrator:
+    if orchestrator and "alerts_processed" not in orchestrator:      # live streaming run: dispatcher counts
+        st.caption("Live dispatcher: " + ", ".join(f"{v:,} {k}" for k, v in orchestrator.items() if isinstance(v, int))
+                   + f" · {run.get('orchestrator_errors') or 0} errors · agents exchange messages only through "
+                     "shared memory.")
+    elif orchestrator:
         st.caption(f"Orchestrator: {orchestrator.get('alerts_processed', 0):,} alerts, "
                    f"{orchestrator.get('incidents_processed', 0):,} incident updates and "
                    f"{orchestrator.get('assessments_processed', 0):,} assessments dispatched · "
                    f"{run.get('orchestrator_errors', 0)} errors · agents exchange messages only through shared memory.")
+
+    _decisions_and_agents(run)
 
     left, right = st.columns([3, 2])
     with left:
@@ -90,7 +141,7 @@ def render() -> None:
         ranked = sorted(incidents, key=lambda i: (order.get(i["severity"] or "Unassessed", 9),
                                                   -len(i["technique_ids"]), -i["alert_count"]))
         for item in ranked[:8]:
-            c1, c2 = st.columns([6, 1.2])
+            c1, c2 = st.columns([5, 1.6])
             with c1:
                 techniques = "".join(theme.chip(t) for t in item["technique_ids"]) or \
                     "<span class='sx-muted'>no technique mapped</span>"
@@ -137,8 +188,7 @@ def render() -> None:
         theme.kv([
             ("Mode", sys_info["mode"]),
             ("Database", f"{sys_info['database']} ({sys_info['messages_stored']:,} messages)"),
-            ("Features / model", f"{run.get('features_file') or 'Not available'} / {run.get('model_file') or 'Not available'}"),
-            ("Pipeline time", " · ".join(f"{k.replace('_s', '').replace('_', ' ')} {v}"
+            ("Pipeline time", " · ".join(f"{k.replace('_s', '').replace('_', ' ')} {v} s"
                                          for k, v in timing.items()) or "Not available"),
             ("Authentication", sys_info["authentication"]),
         ])
@@ -150,5 +200,5 @@ def render() -> None:
             ("Flow references", theme.esc("checked against " + f"{validation['flow_ids_available']:,}" + " flow IDs"
                                           if validation["flow_references_checked"] else "not checked")),
             ("Rule definitions", "not independently verified"),
-            ("Automatic actions", "none: recommendations are advice only"),
+            ("Automatic actions", "simulated only: no real network is changed; undo or approve each action on the Response & Control page"),
         ], raw=True)

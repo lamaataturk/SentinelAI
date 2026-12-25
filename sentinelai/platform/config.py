@@ -10,7 +10,11 @@ fixture demo to real agent output never needs a code change:
                             features_<network> files, whose flow_id column is
                             used to check "flow:" evidence references
                             ("none" = do not check)
-    SENTINELAI_API_URL      address the dashboard uses to reach the API
+    SENTINELAI_API_URL      address the dashboard uses to reach the API of SENTINELAI_MODE
+    SENTINELAI_DEMO_API_URL / SENTINELAI_LIVE_API_URL
+                            addresses of the demo and live APIs; the dashboard's global
+                            Demo / Live selector talks to one of them at a time
+                            (defaults: http://127.0.0.1:8000 and http://127.0.0.1:8001)
     SENTINELAI_API_HOST     address the API listens on (default 127.0.0.1)
     SENTINELAI_API_PORT     port the API listens on (default 8000)
     SENTINELAI_ALLOWED_HOSTS  comma-separated host names the API answers to
@@ -19,6 +23,9 @@ fixture demo to real agent output never needs a code change:
 
 Demo and live data always use different files, so demo fixtures can never be
 mixed into (or overwrite) a database written by the real agents.
+
+A `.env` file in the project root (for example `GROQ_API_KEY=...`) is read by the API and
+dashboard entry points (load_env_file); variables already set in the shell win.
 """
 from __future__ import annotations
 
@@ -32,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = ROOT / "fixtures"
 PLATFORM_DATA_DIR = ROOT / "data" / "platform"
 
-MODES = ("demo", "live")
+MODES = ("demo", "live", "lab")
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 _DEFAULTS = {
@@ -44,6 +51,12 @@ _DEFAULTS = {
     "live": {
         "db": PLATFORM_DATA_DIR / "live" / "sentinelai.db",
         "reports": PLATFORM_DATA_DIR / "live" / "reports",
+        "flows": None,
+    },
+    # Attack Simulation Lab: its own database, written only by the lab runner (synthetic flows)
+    "lab": {
+        "db": PLATFORM_DATA_DIR / "lab" / "sentinelai_lab.db",
+        "reports": PLATFORM_DATA_DIR / "lab" / "reports",
         "flows": None,
     },
 }
@@ -81,6 +94,8 @@ class Settings:
             "flows_csv": defaults["flows"],
         }
         values.update(overrides)
+        if mode == "live" and "flows_csv" not in overrides:
+            values["flows_csv"] = default_live_flows(Path(values["db_path"]))
         return cls(**values)
 
     @classmethod
@@ -109,6 +124,69 @@ class Settings:
                 allowed.append(host)
         overrides["allowed_hosts"] = tuple(allowed)
         return cls.for_mode(mode, **overrides)
+
+
+def default_live_flows(db_path: Path, processed_dir: Path | None = None) -> Path | None:
+    """The feature file of the network a live run replayed: live_summary.json next to the
+    database names the network, and data/processed/features_<network>.csv.gz holds its flows.
+    None when either is missing (flow references are then reported as not checked)."""
+    import json
+    summary = Path(db_path).parent / "live_summary.json"
+    try:
+        network = json.loads(summary.read_text(encoding="utf-8")).get("network")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not network or not str(network).replace("_", "").replace("-", "").isalnum():
+        return None
+    folder = processed_dir or (ROOT / "data" / "processed")
+    for suffix in (".csv.gz", ".csv"):
+        candidate = folder / f"features_{str(network).split('-')[0]}{suffix}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+DEFAULT_MODE_PORTS = {"demo": 8000, "live": 8001, "lab": 8002}
+
+
+def load_env_file(path: Path | None = None) -> bool:
+    """Read KEY=VALUE lines from the project's .env (never overriding the shell). True if read.
+
+    Uses python-dotenv when installed; otherwise a minimal parser (no interpolation)."""
+    path = Path(path) if path else ROOT / ".env"
+    if not path.is_file():
+        return False
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(path, override=False)
+        return True
+    except ImportError:
+        pass
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.removeprefix("export ").partition("=")
+        key, value = key.strip(), value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+    return True
+
+
+def dashboard_api_urls(env=None) -> dict[str, str]:
+    """API address for each mode, as the dashboard's Demo / Live selector uses them.
+
+    SENTINELAI_DEMO_API_URL / SENTINELAI_LIVE_API_URL win; otherwise SENTINELAI_API_URL is the
+    address of SENTINELAI_MODE's API (the single-API setup), and the other mode gets its default port."""
+    env = os.environ if env is None else env
+    default_mode = env.get("SENTINELAI_MODE", "demo").strip().lower() or "demo"
+    urls = {}
+    for mode in MODES:
+        url = env.get(f"SENTINELAI_{mode.upper()}_API_URL", "").strip()
+        if not url and mode == default_mode and env.get("SENTINELAI_API_URL"):
+            url = env["SENTINELAI_API_URL"].strip()
+        urls[mode] = (url or f"http://127.0.0.1:{DEFAULT_MODE_PORTS[mode]}").rstrip("/")
+    return urls
 
 
 FLOW_FILE_SUFFIXES = (".csv", ".csv.gz")

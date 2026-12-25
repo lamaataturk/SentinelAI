@@ -14,8 +14,17 @@ Document kinds
 * ``assessment``   severity, the policy rule, reasons, recommendations, triage reasons
 * ``workflow``     the investigation workflow's typed statements (fact, detection,
                    hypothesis …) and its missing-evidence list
+* ``containment``  each simulated containment action, its current status and history
+* ``review``       the analyst's decisions on an assessment's recommendations (human_reviews)
+* ``report``       each Reporting Agent report: when it was written and analyst actions it predates
+* ``signals``      a summary of the Investigation Agent's Isolation Forest anomaly signals
+* ``run``          the whole run: every open incident with severity and alert counts (general
+                   questions such as "how many incidents are there?")
 * ``technique`` / ``stage`` / ``playbook``   the ATT&CK and Kill Chain catalogue and the
                    response advice catalogue (knowledge, not evidence about the incident)
+* ``project``      sections of the project's own documentation (README, architecture, user
+                   guide, limitations): answers general questions about SentinelAI. Only used
+                   for general questions, never as evidence about an incident.
 
 Text that can come from outside the system (IDS signatures, hostnames, user names) is
 marked ``untrusted`` so the guard can screen it before it reaches a prompt.
@@ -29,8 +38,15 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 FRAMEWORKS = Path(__file__).resolve().parents[1] / "frameworks"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MAX_EXAMPLE_REFS = 5
 MAX_HISTORY = 12                 # version changes listed per incident
+# The project's own documentation that general questions are answered from (knowledge, not evidence).
+PROJECT_DOCS = ["README.md", "docs/FINAL_SYSTEM_ARCHITECTURE.md", "docs/architecture.md", "docs/user_guide.md",
+                "docs/FINAL_LIMITATIONS_AND_FUTURE_WORK.md", "docs/FINAL_RESEARCH_REPORT.md",
+                "docs/FINAL_EXPERIMENTAL_RESULTS.md", "docs/project_narrative.md", "docs/research/rag_assistant.md",
+                "docs/research/severity_and_telemetry.md"]
+MAX_SECTION_CHARS = 1400
 
 
 @dataclass
@@ -104,11 +120,66 @@ def knowledge_docs() -> list[EvidenceDoc]:
     return docs
 
 
+def _sections(markdown: str) -> list[tuple[str, str]]:
+    """(heading path, text) per Markdown section; long sections are split on paragraphs."""
+    import re
+
+    out, path, buf = [], [], []
+
+    def flush():
+        text = "\n".join(buf).strip()
+        buf.clear()
+        if not text:
+            return
+        title = " > ".join(path) or "Introduction"
+        chunk = ""
+        for para in re.split(r"\n\s*\n", text):
+            if chunk and len(chunk) + len(para) > MAX_SECTION_CHARS:
+                out.append((title, chunk.strip()))
+                chunk = ""
+            chunk += para[:MAX_SECTION_CHARS * 2] + "\n\n"
+        if chunk.strip():
+            out.append((title, chunk.strip()))
+
+    in_code = False
+    for line in markdown.splitlines():
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        m = None if in_code else re.match(r"^(#{1,4})\s+(.*)", line)
+        if m:
+            flush()
+            level = len(m.group(1))
+            path[:] = path[:level - 1] + [m.group(2).strip().strip("#").strip()]
+        else:
+            buf.append(line)
+    flush()
+    return out
+
+
+def project_docs(root: Path | None = None, files: list[str] | None = None) -> list[EvidenceDoc]:
+    """Sections of the project documentation as citable knowledge documents (missing files are skipped)."""
+    root = Path(root) if root else PROJECT_ROOT
+    docs = []
+    for rel in files or PROJECT_DOCS:
+        path = root / rel
+        if not path.is_file():
+            continue
+        counts: Counter = Counter()
+        for title, text in _sections(path.read_text(encoding="utf-8", errors="replace")):
+            counts[title] += 1
+            slug = hashlib.sha256(f"{rel}|{title}|{counts[title]}".encode()).hexdigest()[:10]
+            docs.append(EvidenceDoc(doc_id=f"project:{slug}", kind="project",
+                                    text=f"Project documentation {rel}, section \"{title}\": {text}",
+                                    refs=[f"doc:{rel}#{title}"]))
+    return docs
+
+
 def _incident_doc(u: dict, alerts: list[dict]) -> EvidenceDoc:
     iid = u["incident_id"]
     hosts = Counter(a.get("src_ip") or a.get("host_ip") for a in alerts)
     hosts.pop(None, None)
     detectors = Counter(a["detector"] for a in alerts)
+    rules = Counter(r for a in alerts for r in a.get("rule_hits") or [])
     strong = sum(1 for link in u["link_reasons"] if link["strength"] == "strong")
     weak = len(u["link_reasons"]) - strong
     shared = Counter(link["shared_entity"] for link in u["link_reasons"]).most_common(3)
@@ -118,7 +189,9 @@ def _incident_doc(u: dict, alerts: list[dict]) -> EvidenceDoc:
         f"Incident {iid}, version {u['version']}, status {u['status']}, network {u['network']}. "
         f"It groups {len(u['alert_ids']):,} alerts from {u['start_time']} to {u['end_time']}. "
         f"Source hosts (alerts): " + ", ".join(f"{h} ({n:,})" for h, n in hosts.most_common(8)) + ". "
-        f"Detectors: " + ", ".join(f"{k} {v:,}" for k, v in detectors.most_common()) + ". "
+        "Detectors (which detector produced each alert): " + ", ".join(f"{k} {v:,}" for k, v in detectors.most_common()) + ". "
+        "Detection rules that fired (alerts per rule; one alert can hit several rules): "
+        + (", ".join(f"{r} {n:,}" for r, n in rules.most_common()) or "none") + ". "
         f"Candidate ATT&CK techniques: {', '.join(techniques) or 'none'}. "
         f"Kill Chain stage hypotheses: {', '.join(stages) or 'none'}. "
         f"Links between alert groups: {strong} strong, {weak} weak"
@@ -231,10 +304,149 @@ def _workflow_docs(u: dict, record: dict) -> list[EvidenceDoc]:
             refs=[f"incident:{u['incident_id']}"], incident_id=u["incident_id"]))
     return docs
 
+def _containment_docs(messages: list[dict], incident_id: str) -> list[EvidenceDoc]:
+    """Read-only summaries of simulated containment actions and their history."""
+    from sentinelai.response.containment import action_states
+
+    relevant = [
+        m for m in messages
+        if m["incident_id"] == incident_id
+    ]
+
+    docs = []
+
+    for action_id, state in action_states(relevant).items():
+        first = state["first"]
+        latest = state["latest"]
+        target = latest["target"].get("value")
+        history = state["history"]
+
+        operations = " | ".join(
+            f"{m['operation']} at {m['created_at']}"
+            for m in history
+        )
+
+        text = (
+            f"Simulated containment action {action_id} "
+            f"for incident {incident_id}. "
+            f"Action: {latest['action']}. "
+            f"Target: {target or 'none'}. "
+            f"Current status: {state['status']}. "
+            f"Original reason: {first['reason']} "
+            f"Latest event reason: {latest['reason']} "
+            f"Operation history: {operations}. "
+            f"Latest analyst: {latest.get('analyst') or 'none'}. "
+            "This action is simulated. No real network was modified."
+        )
+
+        docs.append(EvidenceDoc(
+            doc_id=f"containment:{action_id}",
+            kind="containment",
+            text=text,
+            refs=[
+                f"containment:{m['message_id']}"
+                for m in history
+            ] + [f"incident:{incident_id}"],
+            incident_id=incident_id,
+            hosts=[target] if target else [],
+            techniques=latest.get("technique_ids", []),
+            untrusted=True,
+        ))
+
+    return docs
+
+def _review_docs(reviews: list[dict], assessment: dict) -> list[EvidenceDoc]:
+    """The latest analyst decision per recommendation of the current assessment, plus the full
+    decision history (an approval can later be changed)."""
+    mine = [r for r in reviews if r["assessment_id"] == assessment["message_id"]]
+    recs = assessment.get("recommendations") or []
+    latest: dict[int, dict] = {}
+    for r in sorted(mine, key=lambda r: (r["reviewed_at"] or "")):
+        latest[r["recommendation_index"]] = r
+    iid = assessment["incident_id"]
+    lines = []
+    for i, rec in enumerate(recs):
+        r = latest.get(i)
+        lines.append(f"recommendation {i + 1} '{rec['action']}': "
+                     + (f"{r['decision']} by analyst {r['analyst'] or '(no name given)'} at {r['reviewed_at']}"
+                        + (f" with comment '{r['comment']}'" if r.get("comment") else "") if r else "pending (no decision)"))
+    approved = sum(1 for r in latest.values() if r["decision"] == "approved")
+    rejected = sum(1 for r in latest.values() if r["decision"] == "rejected")
+    text = (f"Human review of assessment {assessment['message_id']} (incident {iid}, version "
+            f"{assessment['incident_version']}): {len(recs)} recommendation(s), {approved} approved, "
+            f"{rejected} rejected, {len(recs) - approved - rejected} pending. "
+            + ("; ".join(lines) + ". " if lines else "")
+            + f"{len(mine)} decision(s) recorded in total. Approving a recommendation records advice only; "
+              "it executes nothing.")
+    return [EvidenceDoc(doc_id=f"review:{assessment['message_id']}", kind="review", text=text,
+                        refs=[f"review:{r['review_id']}" for r in mine][-MAX_EXAMPLE_REFS:]
+                        + [f"assessment:{assessment['message_id']}"],
+                        incident_id=iid, untrusted=bool(mine))]
+
+
+def _report_docs(reports: list[dict], incident_id: str) -> list[EvidenceDoc]:
+    docs = []
+    for r in reports:
+        if r.get("incident_id") != incident_id:
+            continue
+        later = r.get("newer_analyst_actions") or []
+        text = (f"Report {r['request_id']} of incident {incident_id} (assessment {r.get('assessment_id')}): "
+                + (f"generated by the Reporting Agent at {r['generated_at']}. " if r.get("generated_at")
+                   else "requested but not generated yet. ")
+                + (f"It is OLDER than {len(later)} analyst action(s) on this incident ("
+                   + "; ".join(f"{a['what']} at {a['at']}" for a in later[-5:])
+                   + "), so its containment and review statements may be out of date. "
+                   if later else "No analyst action on this incident is newer than the report. ")
+                + "For the current containment status use the containment records, not the report.")
+        docs.append(EvidenceDoc(doc_id=f"report:{r['request_id']}", kind="report", text=text,
+                                refs=[f"report:{r['request_id']}", f"incident:{incident_id}"],
+                                incident_id=incident_id))
+    return docs
+
+
+def _signals_doc(u: dict, summary: dict) -> EvidenceDoc:
+    iid = u["incident_id"]
+    text = (f"Behavioral anomaly signals of incident {iid} version {u['version']}: the Investigation Agent's "
+            f"Isolation Forest model ({summary.get('model_id')}) flagged {summary['signals']:,} NetFlow events as "
+            f"anomalous between {summary.get('first')} and {summary.get('last')}. Anomaly scores range from "
+            f"{summary['min_score']:.4f} to {summary['max_score']:.4f}; the cut-off is "
+            f"{summary['threshold']:.4f} (an event is a signal when its score is at or above it). "
+            f"{summary['matched_alerts']:,} signals match an alert directly. These are model observations "
+            "(anomaly_only support): they are not a probability, not attack confirmation, map no ATT&CK "
+            "technique and do not change the severity.")
+    return EvidenceDoc(doc_id=f"signals:{iid}", kind="signals", text=text,
+                       refs=[f"incident:{iid}"], incident_id=iid)
+
+
+def _run_doc(latest: dict, current: dict, alerts: dict) -> EvidenceDoc:
+    """One overview of the whole run, so 'how many / which incidents' has a complete answer."""
+    open_incidents = [(iid, u) for iid, u in sorted(latest.items()) if u["status"] == "open"]
+    parts = []
+    for iid, u in open_incidents:
+        s = current.get(iid)
+        parts.append(f"{iid} (version {u['version']}, {len(u['alert_ids']):,} alerts, "
+                     f"{u['start_time']} to {u['end_time']}, severity "
+                     f"{s['severity'] if s else 'not assessed'})")
+    networks = sorted({a.get("network") for a in alerts.values() if a.get("network")})
+    text = (f"Run overview: {len(alerts):,} stored alerts on network(s) {', '.join(networks) or 'none'}; "
+            f"{len(open_incidents)} open incident(s) in total"
+            + (": " + "; ".join(parts) if parts else "") + ". "
+            + f"{len(latest) - len(open_incidents)} closed incident(s). This list is complete for this run.")
+    return EvidenceDoc(doc_id="run:overview", kind="run", text=text,
+                       refs=[f"incident:{iid}" for iid, _ in open_incidents][:20] or ["run:overview"])
+
 
 def build_corpus(messages: list[dict], *, findings: list[dict] | None = None,
-                 with_workflow: bool = True, include_knowledge: bool = True) -> list[EvidenceDoc]:
-    """All documents for one run (open incidents, latest versions)."""
+                 with_workflow: bool = True, include_knowledge: bool = True,
+                 include_project: bool = False, reviews: list[dict] | None = None,
+                 reports: list[dict] | None = None,
+                 signal_summary: dict | None = None) -> list[EvidenceDoc]:
+    """All documents for one run (open incidents, latest versions), plus the project documentation
+    when include_project is set (for general questions).
+
+    reviews (human_reviews rows), reports (report entries with generated_at and
+    newer_analyst_actions) and signal_summary ({(incident_id, version): summary}) come from
+    tables outside the message log; each is optional."""
     by_type = defaultdict(list)
     for m in messages:
         by_type[m["message_type"]].append(m)
@@ -250,6 +462,10 @@ def build_corpus(messages: list[dict], *, findings: list[dict] | None = None,
         if u is not None and s["incident_version"] == u["version"]:
             current[s["incident_id"]] = s
     docs = knowledge_docs() if include_knowledge else []
+    if include_project:
+        docs += project_docs()
+    if latest:
+        docs.append(_run_doc(latest, current, alerts))
     for iid, u in sorted(latest.items()):
         if u["status"] != "open":
             continue
@@ -258,9 +474,19 @@ def build_corpus(messages: list[dict], *, findings: list[dict] | None = None,
         if len(versions[iid]) > 1:
             docs.append(_history_doc(versions[iid], assessed))
         docs += _alert_group_docs(u, members)
+        
         if iid in current:
             docs.append(_assessment_doc(current[iid]))
+            if reviews is not None:
+                docs += _review_docs(reviews, current[iid])
+        docs += _containment_docs(by_type["ContainmentAction"], iid)
+        if reports:
+            docs += _report_docs(reports, iid)
+        summary = (signal_summary or {}).get((iid, u["version"]))
+        if summary and summary.get("signals"):
+            docs.append(_signals_doc(u, summary))
         if with_workflow:
+
             from sentinelai.investigation.workflow import investigate_incident
             docs += _workflow_docs(u, investigate_incident(u, members, findings))
     return docs

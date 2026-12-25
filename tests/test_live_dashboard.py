@@ -97,14 +97,27 @@ def test_live_feed_lists_the_newest_alerts(live_api):
     assert table["alert_id"].iloc[0] == "alert-0011" and len(table) == 11
 
 
-def test_undo_button_reverts_on_the_simulated_layer(live_api):
+def test_undo_without_an_analyst_name_is_refused(live_api):
     at = _page("containment", live_api)
     undo = next(b for b in at.button if b.label == "Undo" and "ct-undo-" in b.key)
     action_id = undo.key.replace("ct-undo-", "")
     undo.click().run()
     assert not at.exception
     items = requests.get(f"{live_api}/api/containment", timeout=5).json()["items"]
-    assert next(i for i in items if i["action_id"] == action_id)["status"] == "undone"
+    assert next(i for i in items if i["action_id"] == action_id)["status"] != "undone"
+
+
+def test_undo_button_reverts_on_the_simulated_layer(live_api):
+    at = _page("containment", live_api)
+    at.text_input(key="ct-analyst").input("test analyst").run()
+    undo = next(b for b in at.button if b.label == "Undo" and "ct-undo-" in b.key)
+    action_id = undo.key.replace("ct-undo-", "")
+    undo.click().run()
+    assert not at.exception
+    items = requests.get(f"{live_api}/api/containment", timeout=5).json()["items"]
+    state = next(i for i in items if i["action_id"] == action_id)
+    assert state["status"] == "undone"
+    assert state["history"][-1]["analyst"] == "test analyst"
 
 
 def test_reset_button_restores_the_tuned_thresholds(live_api):

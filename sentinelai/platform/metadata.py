@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from sentinelai.platform.sqlite_access import connect_readonly, table_exists
 
-DATA_SOURCES = ("fixtures", "agents")
+DATA_SOURCES = ("fixtures", "agents", "lab_synthetic")
 
 
 def utc_now() -> str:
