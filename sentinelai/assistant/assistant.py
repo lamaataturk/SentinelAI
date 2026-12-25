@@ -225,7 +225,7 @@ class AnalystAssistant:
                 "sources": sources, "warnings": warnings}
 
     def _extractive(self, sources: list[dict], warnings: list[str], why: str) -> dict:
-        kind = {"incident": "observed_fact", "alert_group": "observed_fact", "workflow": "observed_fact",
+        kind = {"incident": "observed_fact", "history": "observed_fact", "alert_group": "observed_fact", "workflow": "observed_fact",
                 "assessment": "model_estimate", "technique": "reference", "stage": "reference", "playbook": "reference"}
         claims = [{"text": s["text"][:400] + ("…" if len(s["text"]) > 400 else ""), "kind": kind.get(s["kind"], "observed_fact"),
                    "citations": [{"label": s["label"], "doc_id": s["doc_id"], "refs": s["refs"]}]} for s in sources[:3]]

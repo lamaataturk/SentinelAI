@@ -78,6 +78,19 @@ def test_graph_follows_shared_hosts_only_when_asked(run):
     assert any(p.startswith("host:") for _, _, path in other for p in path)
 
 
+def test_history_of_an_updated_incident_comes_from_shared_memory(run):
+    messages, _ = run
+    docs = {d.doc_id: d for d in build_corpus(messages)}
+    assert [d for d in docs if d.startswith("history:")] == [f"history:{INC}"]     # the only incident with 2 versions
+    text = docs[f"history:{INC}"].text
+    assert "2 versions" in text and "version 1 (" in text and ": 4 alerts" in text and ": 8 alerts" in text
+    g = build_graph(list(docs.values()))
+    assert graph_retrieve(g, "How did this incident change since the earlier version?", INC)[0][0] == f"history:{INC}"
+    assert graph_retrieve(g, "Which hosts are involved?", INC)[0][0] == f"incident:{INC}"
+    answer = _assistant(messages).ask("What was the previous version of this incident?", INC)
+    assert any(s["doc_id"] == f"history:{INC}" for s in answer["sources"])
+
+
 def test_question_entities():
     e = question_entities("Did 10.0.0.5 do T1048 exfiltration in inc-fox-77b7075fdda3?")
     assert e["ips"] == ["10.0.0.5"] and e["techniques"] == ["T1048"]
