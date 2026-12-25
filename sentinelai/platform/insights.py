@@ -212,6 +212,11 @@ class Insights:
             "model_families_lono": _records(_read_csv(d / "model_families" / "lono_results.csv")),
             "model_families_test": _records(_read_csv(d / "model_families" / "test_results.csv")),
             "model_family_decision": json.loads(decision.read_text()) if decision.is_file() else None,
+            "fusion_selection": _records(_read_csv(d / "fusion" / "selection.csv")),
+            "fusion_test": _records(_read_csv(d / "fusion" / "test_results.csv")),
+            "train_validation_test": _records(_read_csv(d / "fusion" / "train_validation_test.csv")),
+            "roc_points": _records(_read_csv(d / "fusion" / "roc_points.csv")),
+            "auc": _records(_read_csv(d / "fusion" / "auc.csv")),
             "severity_audit": json.loads(audit.read_text()) if audit.is_file() else None,
         }
         out["available"] = any(v for k, v in out.items() if k not in ("uses_ground_truth", "note"))

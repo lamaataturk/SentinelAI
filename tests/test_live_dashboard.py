@@ -108,3 +108,24 @@ def test_review_form_explains_fixture_incidents_cannot_be_re_rated(live_api):
     assert not at.exception
     text = _text(at)
     assert "Raise the severity with reviewed evidence" in text and "cannot be re-investigated" in text
+
+
+def test_evaluation_shows_fusion_training_results_and_roc():
+    def script():
+        from sentinelai.dashboard.views.alerts import _fusion_and_curves
+
+        scores = {"precision": 0.5, "recall": 0.5, "f1": 0.5, "f2": 0.5, "f1_weighted": 0.5, "false_positive_rate": 0.1,
+                  "tp": 1, "fp": 1, "fn": 1, "tn": 9}
+        _fusion_and_curves({
+            "train_validation_test": [{"model": "deployed", "split": "test (unseen)", "network": "ALL TEST", **scores}],
+            "roc_points": [{"model": "Random Forest", "scope": "ALL TEST", "fpr": x, "tpr": x} for x in (0.0, 1.0)],
+            "auc": [{"model": "Random Forest", "scope": "ALL TEST", "roc_auc": 0.9786}],
+            "fusion_selection": [{"method": "OR", "russellmitchell": 0.3, "shaw": 0.6, "santos": 0.4, "mean_f1": 0.4,
+                                  "mean_precision": 0.4, "mean_recall": 0.6}],
+            "fusion_test": [{"method": "OR", "network": "ALL TEST", **scores}]})
+        _fusion_and_curves({})                      # nothing evaluated yet: nothing shown, no error
+
+    at = AppTest.from_function(script, default_timeout=30)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert len(at.dataframe) == 3 and "area under the curve 0.979" in _text(at)

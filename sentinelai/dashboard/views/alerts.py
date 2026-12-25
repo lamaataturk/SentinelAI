@@ -83,6 +83,42 @@ def _activity(stats: dict, detection: dict) -> None:
         st.altair_chart(_hosts_chart(detection["top_targets"], "Alerts received"))
 
 
+def _fusion_and_curves(data: dict) -> None:
+    """Training against test results, the ROC curve and the ways to combine RF and rules (outputs/fusion)."""
+    if data.get("train_validation_test"):
+        theme.section("Random Forest: training, validation and test")
+        df = pd.DataFrame(data["train_validation_test"])
+        df = df[~((df["model"] == "fitted on train") & (df["split"] == "training (seen)"))]
+        st.dataframe(df[["split", "network", "precision", "recall", "f1", "f1_weighted", "false_positive_rate",
+                         "tp", "fp", "fn", "tn"]].round(3), hide_index=True)
+        st.caption("Training rows were seen while fitting, so they are almost perfect by construction. Only the rows "
+                   "from unseen networks say how well the model generalises.")
+    if data.get("roc_points"):
+        theme.section("ROC curve on the test networks")
+        df = pd.DataFrame(data["roc_points"])
+        df = df[(df["scope"] == "ALL TEST") & (df["model"] == "Random Forest")]
+        auc = next((a["roc_auc"] for a in data["auc"] if a["scope"] == "ALL TEST" and a["model"] == "Random Forest"), None)
+        line = alt.Chart(df).mark_line(color=theme.CHART_COLORS[0], strokeWidth=2, interpolate="step-after").encode(
+            x=alt.X("fpr:Q", title="False-positive rate", scale=alt.Scale(domain=[0, 1])),
+            y=alt.Y("tpr:Q", title="Recall (true-positive rate)", scale=alt.Scale(domain=[0, 1])),
+            order="fpr:Q", tooltip=[alt.Tooltip("fpr:Q", format=".3f"), alt.Tooltip("tpr:Q", format=".3f")])
+        st.altair_chart(line.properties(height=300, width="container"))
+        if auc is not None:
+            st.caption(f"Random Forest, all five test networks together: area under the curve {auc:.3f}.")
+    if data.get("fusion_selection"):
+        theme.section("Combining the Random Forest and the rules (non-test networks, one held out at a time)")
+        df = pd.DataFrame(data["fusion_selection"])
+        st.dataframe(df[["method", "russellmitchell", "shaw", "santos", "mean_f1", "mean_precision", "mean_recall"]]
+                     .round(3), hide_index=True)
+        st.caption("F1 on each held-out network. The agent keeps RF OR rules unless another method beats it here.")
+    if data.get("fusion_test"):
+        theme.section("The same methods on the test networks (for information, not used to choose)")
+        df = pd.DataFrame(data["fusion_test"])
+        df = df[df["network"] == "ALL TEST"]
+        st.dataframe(df[["method", "precision", "recall", "f1", "f2", "f1_weighted", "false_positive_rate"]].round(3),
+                     hide_index=True)
+
+
 def _evaluation() -> None:
     data = fetch("/api/evaluation")
     theme.banner("Evaluation only. These results compare the detector with AIT's ground-truth labels from the "
@@ -95,6 +131,7 @@ def _evaluation() -> None:
         df = pd.DataFrame(data["comparison"])
         st.dataframe(df[["approach", "precision", "recall", "f1", "false_positive_rate", "tp", "fp", "fn", "tn"]]
                      .round(3), hide_index=True)
+    _fusion_and_curves(data)
     if data["model_families_lono"]:
         theme.section("Model families: leave-one-network-out on the non-test networks (used to choose)")
         df = pd.DataFrame(data["model_families_lono"])
