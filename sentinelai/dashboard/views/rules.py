@@ -38,13 +38,14 @@ def _feedback_form() -> None:
             st.rerun()
 
 
-def render() -> None:
+def render(embedded: bool = False) -> None:
     sys_info = system()
-    theme.header("Adaptive Rules",
-                 "The three rule thresholds follow this network's clean traffic and the analyst's feedback, "
-                 "inside hard bounds and step limits. Every change is a version; each alert records the "
-                 "version that fired.")
-    theme.demo_banner(sys_info)
+    if not embedded:
+        theme.header("Adaptive Rules",
+                     "The three rule thresholds follow this network's clean traffic and the analyst's feedback, "
+                     "inside hard bounds and step limits. Every change is a version; each alert records the "
+                     "version that fired.")
+        theme.demo_banner(sys_info)
     if flash := st.session_state.pop("rules-flash", None):
         (st.success if flash[0] == "success" else st.error)(flash[1])
     data = fetch("/api/rules")
@@ -53,9 +54,10 @@ def render() -> None:
                     "(scripts/run_live.py).")
         _feedback_form()
         return
-    networks = [n["network"] for n in data["networks"]]
-    network = st.selectbox("Network", networks, key="rules-network")
-    net = next(n for n in data["networks"] if n["network"] == network)
+    # One network per database (the run's network): its thresholds are shown directly, without a picker.
+    net = data["networks"][0]
+    network = net["network"]
+    st.caption(f"Network: {network}")
 
     theme.section(f"Current thresholds · version {net['version']}")
     cols = st.columns(3)
@@ -83,11 +85,15 @@ def render() -> None:
     history = fetch("/api/rules/history", network=network, limit=2000)
     items = pd.DataFrame(history["items"])
     if not items.empty:
-        theme.section("Threshold over time (event time of each change)")
         plot = items.copy()
-        plot["when"] = pd.to_datetime(plot["event_time"].fillna(plot["changed_at"]), utc=True)
+        # Data time when the change records one; the initial version has none, so it falls back to
+        # the wall-clock time the rule set was written. The axis says which one it shows.
+        event_based = plot["event_time"].notna().all()
+        theme.section("Threshold over time (" + ("event time of each change" if event_based else
+                      "event time of each change; wall-clock time where a change has none") + ")")
+        plot["when"] = pd.to_datetime(plot["event_time"].fillna(plot["changed_at"]), format="ISO8601", utc=True)
         chart = alt.Chart(plot).mark_line(point=True, interpolate="step-after").encode(
-            x=theme.utc_axis("when:T", "Event time (UTC)"), y=alt.Y("new_value:Q", title="Threshold"),
+            x=theme.utc_axis("when:T", "Event time (UTC)" if event_based else "Event or recorded time (UTC)"), y=alt.Y("new_value:Q", title="Threshold"),
             color=alt.Color("rule_id:N", title="Rule"),
             tooltip=["version", "rule_id", "old_value", "new_value", "source", "reason"])
         st.altair_chart(chart.facet(row=alt.Row("rule_id:N", title=None)).resolve_scale(y="independent"),

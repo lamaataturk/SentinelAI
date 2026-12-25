@@ -7,12 +7,16 @@ import streamlit as st
 
 from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.client import ApiError
-from sentinelai.dashboard.views.common import client, fetch, system
+from sentinelai.dashboard.views.common import analyst_input, client, fetch, system
 
 STATUS_COLORS = {"active": "#F87171", "waiting for confirmation": "#FBBF24", "undone": "#94A3B8"}
 
 
 def _decide(action_id: str, decision: str, analyst: str, comment: str) -> None:
+    if not (analyst or "").strip():
+        st.session_state["ct-flash"] = ("error", "Not done: enter your analyst name first, so the audit "
+                                        "history records who made this decision.")
+        return
     try:
         _, message = client().post(f"/api/containment/{action_id}/{decision}", {"analyst": analyst, "comment": comment})
         st.session_state["ct-flash"] = ("success", f"{message['reason']} Recorded as {message['message_id']}; "
@@ -74,7 +78,7 @@ def _review_form(incident_id: str, analyst: str) -> None:
                "new version, the unchanged policy re-rates it (one strong technique: Medium; three linked stages with "
                "strong Actions on Objectives: High) and containment escalates on the simulated layer.")
     if not options["live_agent_incident"]:
-        theme.empty("This incident was not written by the live Investigation Agent (demo fixtures), so it cannot be "
+        theme.empty("This incident is demonstration data, not written by the live Investigation Agent, so it cannot be "
                     "re-investigated.")
         return
     proposed = [t for t in options["techniques"] if t["alerts"]]
@@ -115,17 +119,12 @@ def _review_form(incident_id: str, analyst: str) -> None:
             st.rerun()
 
 
-def render() -> None:
-    sys_info = system()
-    theme.header("Containment",
-                 "After rating severity, the Response Agent acts on a SIMULATED enforcement layer (tables in the "
-                 "shared-memory file): no real firewall, host or network is changed. Every action can be undone; "
-                 "isolating a critical asset waits for your confirmation.")
-    theme.demo_banner(sys_info)
+def _flash() -> None:
     if flash := st.session_state.pop("ct-flash", None):
         {"success": st.success, "warning": st.warning}.get(flash[0], st.error)(flash[1])
-    data = fetch("/api/containment")
-    items = data["items"]
+
+
+def _metrics(items: list[dict]) -> None:
     counts = {s: sum(i["status"] == s for i in items) for s in STATUS_COLORS}
     c = st.columns(4)
     with c[0]:
@@ -137,18 +136,15 @@ def render() -> None:
                      STATUS_COLORS["waiting for confirmation"])
     with c[3]:
         theme.metric("Undone", counts["undone"], "by an analyst", STATUS_COLORS["undone"])
-    if not items:
-        theme.empty("No containment actions in this database. Run the live pipeline (scripts/run_live.py) or the "
-                    "Response Agent with a ContainmentEngine.")
-        return
-    analyst = st.text_input("Analyst name (self-reported, not authenticated)", key="ct-analyst", max_chars=100)
-    incidents = sorted({i["incident_id"] for i in items})
-    pick = st.selectbox("Incident", ["All incidents"] + incidents, key="ct-incident")
-    shown = [i for i in items if pick == "All incidents" or i["incident_id"] == pick]
-    order = {"waiting for confirmation": 0, "active": 1, "undone": 2}
-    for item in sorted(shown, key=lambda i: (order.get(i["status"], 3), i["incident_id"], i["first_at"])):
-        _action(item, analyst)
 
+
+def _ordered(items: list[dict]) -> list[dict]:
+    order = {"waiting for confirmation": 0, "active": 1, "undone": 2}
+    return sorted(items, key=lambda i: (order.get(i["status"], 3), i["incident_id"], i["first_at"]))
+
+
+def enforcement(data: dict) -> None:
+    """The mock firewall, blocklist and simulated pages (nothing real is enforced)."""
     left, right = st.columns(2)
     with left:
         theme.section("Mock firewall (active simulated rules)")
@@ -168,6 +164,118 @@ def render() -> None:
             theme.section("Simulated pages")
             for n in data["notifications"]:
                 st.markdown(f"- {theme.fmt_ts(n['at'])}: {n['text']}")
+
+
+def _incident_view(incident_id: str) -> None:
+    """One incident's containment inside the incident workspace: actions with approve / undo,
+    its simulated rules, the reviewed-evidence form and the containment report."""
+    _flash()
+    data = fetch(f"/api/incidents/{incident_id}/containment")
+    items = data["items"]
+    analyst = analyst_input("ct-analyst")
+    if not items:
+        theme.empty("The Response Agent took no containment action for this incident.")
+    else:
+        for item in _ordered(items):
+            _action(item, analyst)
+        enforcement(data)
+    _review_form(incident_id, analyst)
+    if data.get("report"):
+        with st.expander(f"Containment report · {incident_id}"):
+            st.markdown(data["report"])
+        st.download_button("Download the containment report", data["report"], file_name=f"containment-{incident_id}.md",
+                           key=f"ct-report-dl-{incident_id}")
+
+
+def approvals() -> None:
+    """Everything waiting for an analyst: simulated actions to confirm and recommendations to review."""
+    _flash()
+    data = fetch("/api/containment")
+    waiting = [i for i in data["items"] if i["status"] == "waiting for confirmation"]
+    theme.section(f"Containment waiting for confirmation ({len(waiting)})")
+    if waiting:
+        analyst = analyst_input("ct-analyst-approvals")
+        for item in _ordered(waiting):
+            _action(item, analyst)
+    else:
+        theme.empty("No simulated action is waiting for confirmation.")
+    pending = fetch("/api/reviews/pending")["items"]
+    theme.section(f"Recommendations waiting for a human decision ({len(pending)})")
+    if not pending:
+        theme.empty("No recommendation is waiting for review.")
+        return
+    for n, rec in enumerate(pending):
+        c1, c2 = st.columns([6, 1.3])
+        with c1:
+            theme.html_block(f"<b>{theme.esc(rec['action'])}</b> <span class='sx-muted'>· {theme.esc(rec['incident_id'])} "
+                             f"v{rec['incident_version']} · {theme.esc(rec['recommendation_ref'])}</span><br>"
+                             + theme.severity_badge(rec["severity"])
+                             + f"<span class='sx-muted'>{theme.esc(rec.get('reason') or '')}</span>")
+        with c2:
+            st.button("Review", key=f"ap-review-{n}", on_click=nav.go, args=("reviews",),
+                      kwargs={"incident_id": rec["incident_id"], "review_assessment": rec["assessment_id"]})
+
+
+def audit_history() -> None:
+    """Containment history (every apply / revert / confirm), review decisions and the message-log hash chain."""
+    audit = fetch("/api/audit")
+    color = "#22C55E" if audit.get("status") == "intact" else "#EF4444"
+    theme.html_block(theme.badge(f"Message log hash chain: {audit.get('status')}", color)
+                     + theme.badge(f"{audit.get('chained', 0):,} of {audit.get('messages', 0):,} messages chained",
+                                   "#94A3B8"))
+    for problem in audit.get("problems", [])[:20]:
+        st.caption("⚠ " + str(problem))
+    data = fetch("/api/containment")
+    rows = [{"time (UTC)": theme.fmt_ts(h["created_at"]), "operation": h["operation"], "action": i["action"],
+             "target": i["target"]["value"], "incident": i["incident_id"],
+             "by": h["producer"] if not h["analyst"] else f"analyst {h['analyst']}", "reason": h["reason"],
+             "message": h["message_id"]} for i in data["items"] for h in i["history"]]
+    theme.section(f"Containment history ({len(rows)} entries, simulated layer)")
+    if rows:
+        st.dataframe(pd.DataFrame(sorted(rows, key=lambda r: r["time (UTC)"], reverse=True)), hide_index=True,
+                     use_container_width=True)
+    else:
+        theme.empty("No containment history in this database.")
+    history = fetch("/api/reviews")["items"]
+    theme.section(f"Human review decisions ({len(history)})")
+    if history:
+        st.dataframe(pd.DataFrame([{"Reviewed at (UTC)": theme.fmt_ts(r["reviewed_at"]), "Decision": r["decision"],
+                                    "Action": r["recommendation_action"], "Incident": f"{r['incident_id']} v{r['incident_version']}",
+                                    "Analyst": r["analyst"] or "-", "Comment": r["comment"] or "-"}
+                                   for r in reversed(history)]), hide_index=True, use_container_width=True)
+    else:
+        theme.empty("No decisions recorded yet.")
+
+
+def render(incident_id: str | None = None, embedded: bool = False, show_enforcement: bool = True) -> None:
+    """All containment actions (Response & Control), or one incident's (incident workspace)."""
+    sys_info = system()
+    if not embedded:
+        theme.header("Containment",
+                     "After rating severity, the Response Agent acts on a SIMULATED enforcement layer (tables in the "
+                     "shared-memory file): no real firewall, host or network is changed. Every action can be undone; "
+                     "isolating a critical asset waits for your confirmation.")
+        theme.demo_banner(sys_info)
+    if incident_id:
+        _incident_view(incident_id)
+        return
+    _flash()
+    data = fetch("/api/containment")
+    items = data["items"]
+    _metrics(items)
+    if not items:
+        theme.empty("No containment actions in this database. Run the live pipeline (scripts/run_live.py) or the "
+                    "Response Agent with a ContainmentEngine.")
+        return
+    analyst = analyst_input("ct-analyst")
+    incidents = sorted({i["incident_id"] for i in items})
+    pick = st.selectbox("Incident", ["All incidents"] + incidents, key="ct-incident")
+    shown = [i for i in items if pick == "All incidents" or i["incident_id"] == pick]
+    for item in _ordered(shown):
+        _action(item, analyst)
+
+    if show_enforcement:
+        enforcement(data)
 
     if pick != "All incidents":
         _review_form(pick, analyst)

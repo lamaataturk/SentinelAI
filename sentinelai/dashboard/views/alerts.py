@@ -60,15 +60,16 @@ def _activity(stats: dict, detection: dict) -> None:
         theme.section("Random Forest score of every alert")
         if detection["score_histogram"]:
             st.altair_chart(_score_chart(detection["score_histogram"]))
-            st.caption("The score is the share of the forest's trees that vote 'attack': 1.00 means all trees agree, "
-                       "not certainty. Rule-only alerts sit below the model's threshold.")
+            st.caption("The score is the forest's averaged attack probability (the mean of its trees' "
+                       "probabilities). It is not a calibrated probability and 1.00 is not certainty. "
+                       "Rule-only alerts sit below the model's threshold.")
         else:
             theme.empty("No scored alerts.")
     with c2:
         theme.section("Alert activity over time")
         if stats["alert_activity"]["items"]:
             df = pd.DataFrame(stats["alert_activity"]["items"])
-            df["start"] = pd.to_datetime(df["start"])
+            df["start"] = pd.to_datetime(df["start"], format="ISO8601")
             st.altair_chart(alt.Chart(df).mark_bar(color=theme.CHART_COLORS[0]).encode(
                 x=theme.utc_axis("start:T", "Time (UTC)"), y=alt.Y("alerts:Q", title="Alerts"),
                 tooltip=[alt.Tooltip("utcyearmonthdatehoursminutes(start):T", format="%Y-%m-%d %H:%M",
@@ -85,16 +86,50 @@ def _activity(stats: dict, detection: dict) -> None:
 
 def _evaluation() -> None:
     data = fetch("/api/evaluation")
-    theme.banner("Evaluation only. These results compare the detector with AIT's ground-truth labels from the "
-                 "offline evaluation scripts. The agents never read labels.", "info")
+    demo = bool(data.get("demonstration"))
+    if demo:
+        theme.banner("Demo numbers only, to show how the evaluation works. They are not the trained "
+                     "Random Forest's performance; Live mode shows the real results.", "demo")
+    else:
+        theme.banner("Evaluation only. These results compare the detector with AIT's ground-truth labels from the "
+                     "offline evaluation scripts. The agents never read labels.", "info")
     if not data["available"]:
         theme.empty("Not evaluated: no evaluation outputs were found.")
         return
+    per_network = pd.DataFrame(data["per_network"]) if data["per_network"] else pd.DataFrame()
+    metric_cols = [c for c in ("accuracy", "precision", "recall", "f1", "false_positive_rate")
+                   if c in per_network.columns]
     if data["comparison"]:
         theme.section("Detection approaches on the five unseen test networks")
         df = pd.DataFrame(data["comparison"])
         st.dataframe(df[["approach", "precision", "recall", "f1", "false_positive_rate", "tp", "fp", "fn", "tn"]]
                      .round(3), hide_index=True)
+    elif not per_network.empty:
+        # scripts/evaluate_detection.py: one row per approach for all five test networks together
+        theme.section("Demo flows (all 32 together)" if demo else
+                      "Detection approaches on the five unseen test networks (all test flows together)")
+        total = per_network[per_network["network"] == "ALL TEST"]
+        st.dataframe(total[["approach", *metric_cols, "tp", "fp", "fn", "tn"]].round(4), hide_index=True)
+        if demo:
+            st.caption("Each metric is computed from the confusion matrix below (accuracy = (TP+TN)/all, "
+                       "precision = TP/(TP+FP), recall = TP/(TP+FN), F1 = 2PR/(P+R), FPR = FP/(FP+TN)).")
+        else:
+            st.caption("From outputs/evaluation/confusion_per_network.csv (scripts/evaluate_detection.py): the saved "
+                   "Random Forest bundle and its stored thresholds scored once on fox, harrison, wardbeck, wheeler "
+                       "and wilson. Nothing was retrained or re-tuned. Hybrid OR is the deployed Detection Agent "
+                       "(alert when the forest OR a rule fires).")
+        theme.section("Confusion matrix (all test flows)")
+        approaches = list(total["approach"])
+        pick = st.selectbox("Approach", approaches, key="eval-cm-approach")
+        row = total[total["approach"] == pick].iloc[0]
+        st.dataframe(pd.DataFrame({"Predicted normal": [int(row["tn"]), int(row["fn"])],
+                                   "Predicted attack": [int(row["fp"]), int(row["tp"])]},
+                                  index=["Actual normal", "Actual attack"]))
+        theme.section("Per test network")
+        net_pick = st.selectbox("Approach ", approaches, key="eval-net-approach")
+        nets = per_network[(per_network["approach"] == net_pick) & (per_network["network"] != "ALL TEST")]
+        st.dataframe(nets[["network", *metric_cols, "tp", "fp", "fn", "tn"]].round(4), hide_index=True)
+        per_network = pd.DataFrame()          # shown above; skip the generic table below
     if data["model_families_lono"]:
         theme.section("Model families: leave-one-network-out on the non-test networks (used to choose)")
         df = pd.DataFrame(data["model_families_lono"])
@@ -108,7 +143,7 @@ def _evaluation() -> None:
         df = pd.DataFrame(data["model_families_test"])
         st.dataframe(df[["candidate", "precision", "recall", "f1", "false_positive_rate", "pr_auc", "roc_auc",
                          "model_mb", "score_seconds_per_100k"]].round(3), hide_index=True)
-    if data["per_network"]:
+    if not per_network.empty:
         theme.section("Deployed model per test network")
         df = pd.DataFrame(data["per_network"])
         df = df[df["approach"] == df["approach"].iloc[0]]
@@ -178,7 +213,7 @@ def _alerts() -> None:
         p2.caption(f"Showing {(page - 1) * PAGE_SIZE + 1:,}–{min(page * PAGE_SIZE, total):,} of {total:,}")
     st.dataframe(_table(items), hide_index=True, height=min(460, 38 + 35 * len(items)),
                  column_config={"RF score": st.column_config.ProgressColumn(
-                     "RF score", min_value=0.0, max_value=1.0, format="%.2f")})
+                     "RF score", min_value=0.0, max_value=1.0, format="%.3f")})
 
     theme.section("Alert details")
     ids = [a["message_id"] for a in items]
@@ -186,6 +221,22 @@ def _alerts() -> None:
         st.session_state["alert_id"] = ids[0]
     alert_id = st.selectbox("Alert", ids, key="alert_id")
     alert_detail(alert_id)
+
+
+def _rule_evidence(alert: dict) -> list[str]:
+    """'R-DNS-LARGE-QUERY: win5_dns_avg_bytes = 1,264 ≥ 450 (rule set fox/v1)' for each rule that
+    fired, from the values and thresholds stored in the alert itself (nothing is recomputed)."""
+    from sentinelai.detection.rules import RULE_DEFINITIONS
+    rules = alert.get("rules") or {}
+    values, thresholds = rules.get("values") or {}, rules.get("thresholds") or {}
+    lines = []
+    for rule_id in alert.get("rule_hits") or []:
+        feature = (RULE_DEFINITIONS.get(rule_id) or {}).get("feature")
+        if feature is None or feature not in values or rule_id not in thresholds:
+            continue
+        lines.append(f"{rule_id}: {feature} = {values[feature]:,.0f} ≥ {thresholds[rule_id]:,.0f}"
+                     + (f" (rule set {rules['set_id']})" if rules.get("set_id") else ""))
+    return lines
 
 
 def alert_detail(alert_id: str, key_prefix: str = "al") -> None:
@@ -215,6 +266,11 @@ def alert_detail(alert_id: str, key_prefix: str = "al") -> None:
             st.markdown("**Rule hits**")
             theme.html_block("".join(theme.chip(r) for r in alert["rule_hits"])
                              or "<span class='sx-muted'>none recorded</span>")
+            evidence = _rule_evidence(alert)
+            if evidence:
+                st.markdown("**Rule evidence (value at detection vs threshold)**")
+                for line in evidence:
+                    theme.html_block(f"<div class='sx-tl-text'>• {theme.esc(line)}</div>")
             context = alert.get("context")
             if context:
                 st.markdown("**Host context (second stage)**")
@@ -231,8 +287,13 @@ def alert_detail(alert_id: str, key_prefix: str = "al") -> None:
             st.markdown("**Part of incident(s)**")
             if alert["incident_ids"]:
                 for inc in alert["incident_ids"]:
-                    if st.button(f"Continue to incident · {inc}", key=f"{key_prefix}-open-{inc}"):
-                        nav.go("incidents", incident_id=inc)
+                    st.button(
+                        f"Continue to incident · {inc}",
+                        key=f"{key_prefix}-open-{inc}",
+                        on_click=nav.go,
+                        args=("incidents",),
+                        kwargs={"incident_id": inc},
+                    )
             else:
                 st.caption("Not linked to any incident (latest versions).")
     flows = [e["id"] for e in alert["evidence"] if e["kind"] == "flow"]
@@ -244,16 +305,16 @@ def alert_detail(alert_id: str, key_prefix: str = "al") -> None:
                 theme.kv([(k, str(v)) for k, v in flow.items() if k != "flow_id"])
                 st.caption("Feature values exactly as the Detection Agent read them (labels are not shown).")
             except ApiError as exc:
-                st.caption("Not available: " + (exc.detail or "the feature file is not configured."))
+                st.caption("Not available: " + (exc.detail or "no feature file is configured."))
 
 
-def render() -> None:
+def render(embedded: bool = False) -> None:
     sys_info = system()
-    theme.header("Activity & Detection",
-                 "What the Detection Agent flagged, how confident the model was, which hosts are involved, "
-                 "and each alert's original flow.")
-    theme.demo_banner(sys_info)
-    theme.run_bar(fetch("/api/run"))
+    if not embedded:
+        theme.header("Activity & Detection",
+                     "What the Detection Agent flagged, how confident the model was, which hosts are involved, "
+                     "and each alert's original flow.")
+        theme.demo_banner(sys_info)
     tab_activity, tab_alerts, tab_eval = st.tabs(["Activity", "Alerts", "Model evaluation (ground truth)"])
     with tab_activity:
         _activity(fetch("/api/stats"), fetch("/api/detection"))

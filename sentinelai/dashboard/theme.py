@@ -39,7 +39,7 @@ CSS = """
   --sx-text: #E5E7EB; --sx-muted: #8B95A7; --sx-accent: #22D3EE; --sx-blue: #3B82F6;
 }
 html, body, [class*="css"] { font-family: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
-.block-container { padding-top: 1.4rem; padding-bottom: 3rem; max-width: 1440px; }
+.block-container { padding-top: 4.2rem; padding-bottom: 3rem; max-width: 1440px; }
 [data-testid="stSidebar"] { background: #090D16; border-right: 1px solid var(--sx-border); }
 h1, h2, h3 { letter-spacing: -0.01em; }
 .sx-header { margin-bottom: .9rem; padding-bottom:.7rem; border-bottom:1px solid var(--sx-border); }
@@ -109,6 +109,52 @@ h1, h2, h3 { letter-spacing: -0.01em; }
 .sx-step-body { color:var(--sx-muted); font-size:.8rem; margin-top:.25rem; }
 .sx-q { font-size:.7rem; color:var(--sx-muted); text-transform:uppercase; letter-spacing:.08em; }
 .sx-a { font-size:.92rem; color:var(--sx-text); margin:.1rem 0 .6rem 0; }
+/* --- unified dashboard (Demo / Live) --- */
+.sx-mode { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem 1rem; border-radius:6px; padding:.45rem .85rem;
+  margin:0 0 .8rem 0; font-size:.82rem; border:1px solid; }
+.sx-mode b { letter-spacing:.06em; }
+.sx-mode-demo { background:rgba(234,179,8,.06); border-color:rgba(234,179,8,.38); color:#FDE68A; }
+.sx-mode-live { background:rgba(34,211,238,.06); border-color:rgba(34,211,238,.35); color:#A5F3FC; }
+.sx-mode-lab { background:rgba(168,85,247,.08); border-color:rgba(168,85,247,.45); color:#E9D5FF; }
+.sx-mode span { color:var(--sx-muted); }
+.sx-agents { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:.4rem; margin:.3rem 0 .7rem 0; }
+.sx-agent { background:var(--sx-panel); border:1px solid var(--sx-border); border-top:2px solid var(--sx-border);
+  border-radius:6px; padding:.5rem .65rem; min-width:0; }
+.sx-agent-name { font-size:.68rem; color:var(--sx-muted); text-transform:uppercase; letter-spacing:.07em; }
+.sx-agent-value { font-size:.95rem; font-weight:650; color:var(--sx-text); margin:.1rem 0; overflow-wrap:anywhere; }
+.sx-agent-note { font-size:.74rem; color:var(--sx-muted); overflow-wrap:anywhere; }
+.sx-badge { max-width:100%; overflow:hidden; text-overflow:ellipsis; vertical-align:middle; }
+.sx-chip { overflow-wrap:anywhere; }
+.sx-flow { flex-wrap:wrap; }
+.sx-flow-step { min-width:140px; }
+.sx-kv { grid-template-columns: minmax(120px, 190px) minmax(0, 1fr); }
+/* sub-section tabs (horizontal radios): pills, no radio circle */
+.sx-tabs, div[class*="st-key-tab-"], div.st-key-inc-step, div.st-key-inc-det, div.st-key-inc-inv { width:100% !important; }
+div[class*="st-key-tab-"] [role="radiogroup"], div.st-key-inc-step [role="radiogroup"],
+div.st-key-inc-det [role="radiogroup"], div.st-key-inc-inv [role="radiogroup"] {
+  gap:.35rem; flex-wrap:wrap; border-bottom:1px solid var(--sx-border); padding-bottom:.5rem; margin-bottom:.4rem; }
+div[class*="st-key-tab-"] label[data-testid="stRadioOption"], div.st-key-inc-step label[data-testid="stRadioOption"],
+div.st-key-inc-det label[data-testid="stRadioOption"], div.st-key-inc-inv label[data-testid="stRadioOption"] {
+  background:var(--sx-panel); border:1px solid var(--sx-border); border-radius:6px; padding:.28rem .75rem;
+  margin:0 !important; cursor:pointer; }
+div[class*="st-key-tab-"] label[data-testid="stRadioOption"][data-selected="true"],
+div.st-key-inc-step label[data-testid="stRadioOption"][data-selected="true"],
+div.st-key-inc-det label[data-testid="stRadioOption"][data-selected="true"],
+div.st-key-inc-inv label[data-testid="stRadioOption"][data-selected="true"] {
+  border-color:var(--sx-accent); background:rgba(34,211,238,.10); }
+div[class*="st-key-tab-"] label[data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]),
+div.st-key-inc-step label[data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]),
+div.st-key-inc-det label[data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]),
+div.st-key-inc-inv label[data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]) {
+  display:none; }
+[data-testid="stSidebar"] .sx-side-title { font-size:.95rem; font-weight:650; color:var(--sx-text); margin:.2rem 0 0 0; }
+[data-testid="stSidebar"] .sx-side-note { font-size:.75rem; color:var(--sx-muted); margin:0 0 .4rem 0; }
+[data-testid="stSidebar"] [data-testid="stExpander"] details { background:var(--sx-panel); }
+[data-testid="stSidebarUserContent"] { padding-bottom:4rem; }
+[data-testid="stSidebar"] .sx-badge { white-space:normal; }
+.sx-empty { margin-top:.6rem; }
+.sx-chat-q { font-size:.82rem; color:var(--sx-text); font-weight:600; margin-top:.4rem; }
+@media (max-width: 1100px) { .sx-agents { grid-template-columns:repeat(2, minmax(0,1fr)); } }
 @media (max-width: 900px) { .sx-kc { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .sx-flow { flex-direction:column; } .sx-flow-arrow { transform:rotate(90deg); } }
 </style>
@@ -197,7 +243,7 @@ def run_bar(run: dict | None) -> None:
         return
     na = "Not available"
     items = [
-        ("Data", "Demo fixtures (synthetic)" if run.get("is_demo_data") else
+        ("Data", "Demo data (synthetic)" if run.get("is_demo_data") else
          ("Agent output" if run.get("data_source") == "agents" else run.get("data_source") or na)),
         ("Run", run.get("run_id") or na),
         ("Network", ", ".join(run.get("networks") or []) or na),
@@ -224,11 +270,31 @@ def banner(text: str, kind: str = "info") -> None:
 
 
 def demo_banner(system: dict | None) -> None:
-    return  # LOCAL ONLY (Habiba): yellow demo box hidden on this laptop; do not commit
-    if system and system.get("is_demo_data"):
-        banner("DEMONSTRATION DATA: everything on this page comes from synthetic fixtures "
-               "(fixtures/*.json), not from real agent output. Random Forest scores in the fixtures "
-               "are hand-written values, not measured model results.", "demo")
+    """Per-page demo banner removed on request; the mode bar already says DEMO MODE."""
+    return None
+
+
+MODE_TEXT = {
+    "demo": ("DEMO MODE", "Demonstration data"),
+    "live": ("LIVE MODE", "Actual agent output from the live database"),
+    "lab": ("LAB MODE · SYNTHETIC", "Attack Simulation Lab: generated flows, isolated lab database"),
+}
+
+
+def mode_bar(mode: str, detail: str = "") -> None:
+    """Which data the whole dashboard shows; containment is always simulated."""
+    title, text = MODE_TEXT.get(mode, (mode.upper(), ""))
+    html_block(f'<div class="sx-mode sx-mode-{esc(mode)}"><b>{esc(title)}</b>{esc(text)}'
+               + (f"<span>{esc(detail)}</span>" if detail else "")
+               + "<span>Containment is simulated: no real firewall, host or network is changed.</span></div>")
+
+
+def agent_strip(agents: list[tuple[str, str, str, str]]) -> None:
+    """Concise agent workflow: (agent, value, note, colour) per step, all from stored records."""
+    html_block('<div class="sx-agents">' + "".join(
+        f'<div class="sx-agent" style="border-top-color:{color}"><div class="sx-agent-name">{esc(name)}</div>'
+        f'<div class="sx-agent-value">{esc(value)}</div><div class="sx-agent-note">{esc(note)}</div></div>'
+        for name, value, note, color in agents) + "</div>")
 
 
 def empty(text: str) -> None:

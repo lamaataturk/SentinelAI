@@ -37,7 +37,7 @@ def _status_panel(status: dict | None, counts: dict) -> None:
     with c[4]:
         theme.metric("Max replay lag", f"{status.get('max_replay_lag_s', 0):.2f} s",
                      "how far the pipeline fell behind the replay clock", "#EAB308")
-    st.caption(f"{status['note']} Last status update {theme.fmt_ts(status['updated_at'])}. "
+    st.caption(f"{'' if status.get('demonstration') else status['note'] + ' '}Last status update {theme.fmt_ts(status['updated_at'])}. "
                f"Rule threshold changes so far: {status.get('threshold_changes', 0)}. "
                f"Dispatcher errors: {status.get('dispatcher_errors', 0)}.")
 
@@ -73,12 +73,13 @@ def _feed() -> None:
                 theme.fmt_ts(m["created_at"]), theme.esc(m.get("detail") or ""), color))
 
 
-def render() -> None:
+def render(embedded: bool = False) -> None:
     sys_info = system()
-    theme.header("Live Feed",
-                 "Recorded AIT Netflow records replayed as a live stream: each flow is scored as it arrives and "
-                 "the other agents react to every new message. This is a replay, not packet capture.")
-    theme.demo_banner(sys_info)
+    if not embedded:
+        theme.header("Live Feed",
+                     "Recorded AIT Netflow records replayed as a live stream: each flow is scored as it arrives and "
+                     "the other agents react to every new message. This is a replay, not packet capture.")
+        theme.demo_banner(sys_info)
     auto = st.toggle("Refresh every 2 seconds", value=True, key="live-auto")
     if auto:
         st.fragment(run_every=2)(_feed)()
