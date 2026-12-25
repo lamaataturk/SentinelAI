@@ -1,0 +1,4 @@
+# Optional: live packet capture on a lab network (scripts/run_capture.py).
+#   python -m pip install -r requirements-capture.txt
+# Windows also needs Npcap (https://npcap.com); Linux needs root or CAP_NET_RAW.
+scapy>=2.6
