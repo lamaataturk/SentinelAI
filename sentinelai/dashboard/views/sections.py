@@ -61,8 +61,7 @@ def incidents_section() -> None:
 def response_section() -> None:
     sys_info = system()
     theme.header("Response & Control",
-                 "Containment on the SIMULATED enforcement layer: approve or undo each action. No real firewall, "
-                 "host or network is changed.")
+                 "Approve or undo each action. " + fetch("/api/containment")["note"])
     theme.demo_banner(sys_info)
     tab = tabs("tab-response", ["Containment actions", "Approvals", "Mock firewall & blocklist", "Audit history"])
     if tab == "Approvals":

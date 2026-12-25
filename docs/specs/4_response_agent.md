@@ -13,7 +13,7 @@ O-4 implements severity assessment in `sentinelai/response/response_agent.py`. O
 | **Actions** | Writes one `Assessment` for the latest incident version with rationale, evidence references, and recommendations for analyst review. Since 14 Dec 2026 (with a `ContainmentEngine`, as in `scripts/run_live.py`) it then also **acts**: catalogue actions written as `ContainmentAction` messages and applied to the **simulated** enforcement layer. |
 | **Reads** | `IncidentUpdate` |
 | **Writes** | `Assessment`, `ContainmentAction` |
-| **Autonomy limit** | Acts automatically only on the simulated layer (tables in the shared-memory file): it never changes a real firewall, host or network. Every action is reversible and logged with its reason and evidence; the analyst can undo any of them, and isolating a critical asset waits for the analyst's confirmation. Recommendations stay advice: `requires_human_approval` is always true. |
+| **Autonomy limit** | Acts automatically only on the simulated layer (tables in the shared-memory file): it never changes a real firewall, host or network. (In a live lab run started with `--respond firewall`, `run_capture.py`, not the agent, copies the block of the listed lab address to its own laptop's firewall.) Every action is reversible and logged with its reason and evidence; the analyst can undo any of them, and isolating a critical asset waits for the analyst's confirmation. Recommendations stay advice: `requires_human_approval` is always true. |
 
 ## Severity policy
 

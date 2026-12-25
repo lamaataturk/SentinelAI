@@ -50,9 +50,23 @@ def _status_panel(status: dict | None, counts: dict) -> None:
                f"Dispatcher errors: {status.get('dispatcher_errors', 0)}.")
 
 
+def _response(data: dict) -> None:
+    """What the Response Agent did about it: blocked addresses, on the real laptop firewall or simulated."""
+    real, events = data["lab_firewall"]["blocked"], data["lab_firewall"]["events"]
+    planned = sorted({b["ip"] for b in data["blocklist"]})
+    if real:
+        theme.banner(f"Blocked now: {', '.join(real)}. Real firewall rule on the capture laptop. "
+                     "Undo it on the Response & Control page.", "error")
+    elif planned and not events:
+        theme.banner(f"Blocked by the Response Agent: {', '.join(planned)}. Simulated only, no real rule.", "info")
+    for e in reversed(events[-5:]):
+        st.caption(f"{theme.fmt_ts(e['at'])} · {e['event']} {e['ip']}: {e['detail']}")
+
+
 def _feed() -> None:
     data = fetch("/api/live", limit=30)
     _status_panel(data["status"], data["counts"])
+    _response(data)
     left, right = st.columns([3, 2])
     with left:
         theme.section("Newest alerts (Detection Agent, per flow)")

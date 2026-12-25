@@ -22,6 +22,11 @@ Catalogue (cumulative: a higher severity also takes the actions of the lower one
     Critical  isolate_host + alert_immediately      CONTAIN-CRITICAL-ISOLATE-HOST, CONTAIN-CRITICAL-PAGE
               (+ block_ip of the source, as High)
 
+Live lab only (LiveBlock, off by default; scripts/run_capture.py --respond block | firewall):
+
+    any       block_ip          (repeated source)   CONTAIN-LIVE-BLOCK-SOURCE     (LiveBlock.after alerts from one
+                                                                                    technique-named, listed address)
+
 Targets come from the alerts the technique cites (its evidence), so every action names
 the alerts it rests on: the scanning / exploiting source is the src_ip of the T1595 and
 T1190 alerts; the affected host is the dst_ip of T1190 / T1505.003 / T1059 / T1548.003
@@ -102,6 +107,17 @@ class PlannedAction:
     evidence_refs: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class LiveBlock:
+    """Block a source that keeps raising alerts in a live lab run, although one weak technique keeps severity Low.
+
+    Only addresses in ``targets`` (the lab machines the operator named) can be blocked. The severity is not changed.
+    """
+    targets: frozenset
+    after: int = 5
+    real_firewall: bool = False
+
+
 def _is_ip(value) -> bool:
     """A real host address that an action can target: loopback (a host talking to its own local
     resolver), link-local, multicast and unspecified addresses are never containment targets."""
@@ -124,13 +140,44 @@ class ContainmentEngine:
         mapping the Response Agent's severity policy uses.
     """
 
-    def __init__(self, enforcement=None, asset_inventory=None, max_targets: int = MAX_TARGETS):
+    def __init__(self, enforcement=None, asset_inventory=None, max_targets: int = MAX_TARGETS,
+                 live_block: LiveBlock | None = None):
+        self.live_block = live_block
         self.enforcement = enforcement
         self.asset_inventory = {n: dict(a) for n, a in (asset_inventory or {}).items()}
         self.max_targets = max_targets
 
     # ------------------------------------------------------------------ planning (pure)
     def plan(self, assessment: dict, incident: dict, alerts_by_id: dict) -> list[PlannedAction]:
+        planned = self._plan_by_severity(assessment, incident, alerts_by_id)
+        if self.live_block is not None:
+            done = {p.target for p in planned if p.action == "block_ip"}
+            planned += [p for p in self._plan_live_block(assessment, incident, alerts_by_id) if p.target not in done]
+        return planned
+
+    def _plan_live_block(self, assessment: dict, incident: dict, alerts_by_id: dict) -> list[PlannedAction]:
+        members = set(incident["alert_ids"])
+        named = {}                # source address -> techniques whose cited alerts come from it
+        for tech in incident["candidate_techniques"]:
+            if tech["support"] not in ("strong", "weak"):
+                continue
+            for ref in tech["evidence_refs"]:
+                alert = alerts_by_id.get(ref[6:]) if ref.startswith("alert:") and ref[6:] in members else None
+                if alert and alert.get("src_ip") in self.live_block.targets:
+                    named.setdefault(alert["src_ip"], set()).add(tech["technique_id"])
+        planned = []
+        for source, techniques in sorted(named.items()):
+            refs = sorted(f"alert:{a}" for a in members if alerts_by_id.get(a, {}).get("src_ip") == source)
+            if len(refs) >= self.live_block.after:
+                planned.append(PlannedAction(
+                    "block_ip", "ip", source, "CONTAIN-LIVE-BLOCK-SOURCE",
+                    f"Severity {assessment['severity']} ({assessment['policy_rule_id']}): {source} raised at least "
+                    f"{self.live_block.after} alerts supporting {', '.join(sorted(techniques))}; the live lab rule "
+                    "stops a repeating source without waiting for a higher severity.",
+                    sorted(techniques), refs[:MAX_REFS]))
+        return planned
+
+    def _plan_by_severity(self, assessment: dict, incident: dict, alerts_by_id: dict) -> list[PlannedAction]:
         severity = assessment["severity"]
         rank = SEVERITY_RANK[severity]
         in_incident = set(incident["alert_ids"])
@@ -265,6 +312,13 @@ class ContainmentEngine:
             known.add(action_id)
             hold = self.needs_confirmation(incident["network"], incident, planned)
             text = ACTION_TEXT[planned.action].format(target=planned.target)
+            undo = undo_instructions(planned.action, planned.target, action_id)
+            if planned.action == "block_ip" and self.live_block and self.live_block.real_firewall \
+                    and planned.target in self.live_block.targets:
+                text = f"Block {planned.target}; run_capture.py copies this block to the capture laptop's own firewall."
+                undo = (f"Undo removes the block entry for {planned.target}; run_capture.py then removes the real rule "
+                        "on the capture laptop. Dashboard: Response & Control page, "
+                        f"action {action_id}, button Undo; API: POST /api/containment/{action_id}/undo.")
             reason = (f"{planned.reason} {text}"
                       + (" Waiting for analyst confirmation: the host is a critical asset." if hold else ""))
             message = {
@@ -287,7 +341,7 @@ class ContainmentEngine:
                 "catalogue_rule": planned.catalogue_rule,
                 "technique_ids": planned.technique_ids,
                 "reason": reason,
-                "undo": undo_instructions(planned.action, planned.target, action_id),
+                "undo": undo,
                 "simulated": True,
                 "reversible": True,
                 "requires_confirmation": hold,

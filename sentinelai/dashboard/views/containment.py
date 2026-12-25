@@ -20,7 +20,7 @@ def _decide(action_id: str, decision: str, analyst: str, comment: str) -> None:
     try:
         _, message = client().post(f"/api/containment/{action_id}/{decision}", {"analyst": analyst, "comment": comment})
         st.session_state["ct-flash"] = ("success", f"{message['reason']} Recorded as {message['message_id']}; "
-                                        "only the simulated tables changed.")
+                                        "see the entry below.")
     except ApiError as exc:
         st.session_state["ct-flash"] = ("error", f"Not done: {exc.detail}")
 
@@ -140,11 +140,18 @@ def _metrics(items: list[dict]) -> None:
 
 def _ordered(items: list[dict]) -> list[dict]:
     order = {"waiting for confirmation": 0, "active": 1, "undone": 2}
-    return sorted(items, key=lambda i: (order.get(i["status"], 3), i["incident_id"], i["first_at"]))
+    return sorted(items, key=lambda i: (order.get(i["status"], 3), i["action"] in ("log_only", "raise_monitoring"),
+                                       i["incident_id"], i["first_at"]))
 
 
 def enforcement(data: dict) -> None:
-    """The mock firewall, blocklist and simulated pages (nothing real is enforced)."""
+    """The mock firewall, blocklist and simulated pages, and the real lab rules of a live capture if there are any."""
+    lab = data["lab_firewall"]
+    if lab["events"]:
+        theme.section("Real firewall on the capture laptop")
+        theme.banner(f"Blocked now: {', '.join(lab['blocked'])}" if lab["blocked"] else "No real rule is active now.",
+                     "error" if lab["blocked"] else "info")
+        st.dataframe(pd.DataFrame(lab["events"][::-1]), hide_index=True, use_container_width=True)
     left, right = st.columns(2)
     with left:
         theme.section("Mock firewall (active simulated rules)")
@@ -253,8 +260,9 @@ def render(incident_id: str | None = None, embedded: bool = False, show_enforcem
     if not embedded:
         theme.header("Containment",
                      "After rating severity, the Response Agent acts on a SIMULATED enforcement layer (tables in the "
-                     "shared-memory file): no real firewall, host or network is changed. Every action can be undone; "
-                     "isolating a critical asset waits for your confirmation.")
+                     "shared-memory file). Only a live capture started with --respond firewall also blocks the lab "
+                     "address on its own laptop. Every action can be undone; isolating a critical asset waits for "
+                     "your confirmation.")
         theme.demo_banner(sys_info)
     if incident_id:
         _incident_view(incident_id)

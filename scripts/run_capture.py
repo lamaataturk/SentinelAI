@@ -3,17 +3,23 @@
     python scripts/run_capture.py --list
     python scripts/run_capture.py --iface "Wi-Fi" --only 192.168.43.20 --rules-only
     python scripts/run_capture.py --iface "Wi-Fi" --only 192.168.43.20 --minutes 10
+    python scripts/run_capture.py --iface "Wi-Fi" --only 192.168.43.20 --rules-only --respond firewall
     python scripts/run_capture.py --pcap saved.pcap --rules-only --network lab-file
+    python scripts/run_capture.py --clear-firewall
 
 Capture only on a network you own or may test. Use --only so that nobody else's traffic is
 read. Only addresses, ports, flags, sizes and times are used; payloads are never stored.
 
 Stop with Ctrl+C (or --minutes). Watch it in a second terminal:
-    python scripts/run_platform.py --network lab --runs outputs/live_stream
+    python scripts/run_platform.py --mode live --network lab --runs outputs/live_stream
 
 Writes into --out (default outputs/live_stream/<network>/): sentinelai_live.db, reports/,
 features_<network>.csv (the captured flow records) and capture_summary.json.
-Containment stays simulated: no real firewall or host is changed.
+Response to a source that keeps raising alerts (--respond):
+    watch     only log and monitor it, as the Low severity policy says (default)
+    block     also block it on the simulated layer
+    firewall  also block it for real in THIS machine's firewall, until Undo in the dashboard or the
+              end of the capture. Needs an administrator terminal and --only with the other laptop's address.
 Step-by-step guide: docs/live_capture_lab.md
 """
 from __future__ import annotations
@@ -41,8 +47,10 @@ from sentinelai.platform.metadata import set_meta  # noqa: E402
 from sentinelai.platform.shared_memory import SharedMemory  # noqa: E402
 from sentinelai.platform.timing import TimedMemory, TimingStore, latency_report, results_table  # noqa: E402
 from sentinelai.reporting.reporting_agent import ReportingAgent  # noqa: E402
-from sentinelai.response.containment import ContainmentEngine, containment_report  # noqa: E402
+from sentinelai.response.containment import ContainmentEngine, LiveBlock, containment_report  # noqa: E402
 from sentinelai.response.enforcement import SimulatedEnforcement  # noqa: E402
+from sentinelai.response.lab_firewall import (LabFirewall, firewall_state, is_admin, lab_targets,  # noqa: E402
+                                              system_rules)
 from sentinelai.response.response_agent import DEMO_ASSET_INVENTORY, ResponseAgent  # noqa: E402
 from sentinelai.streaming.capture import CaptureSource, read_pcap, write_rules_only_bundle  # noqa: E402
 from sentinelai.streaming.pipeline import LivePipeline  # noqa: E402
@@ -65,11 +73,23 @@ def list_interfaces() -> None:
         print(f"{iface.name:<32} {iface.ip or '-':<16} {iface.description}")
 
 
+def own_addresses() -> tuple[set[str], str | None]:
+    """This machine's IPv4 addresses and its router."""
+    import scapy.layers.inet  # noqa: F401
+    from scapy.config import conf
+    from scapy.interfaces import get_working_ifaces
+
+    gateway = conf.route.route("0.0.0.0")[2]
+    return {iface.ip for iface in get_working_ifaces() if iface.ip}, None if gateway == "0.0.0.0" else gateway
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     source = ap.add_mutually_exclusive_group(required=True)
     source.add_argument("--list", action="store_true", help="list the network interfaces and exit")
     source.add_argument("--iface", help='interface name from --list, for example "Wi-Fi"')
+    source.add_argument("--clear-firewall", action="store_true",
+                        help="remove lab block rules left behind by a capture that was killed, and exit")
     source.add_argument("--pcap", type=Path, help="read a saved capture file instead of an interface")
     ap.add_argument("--only", default="", help="capture only these IPv4 addresses or networks (comma-separated)")
     ap.add_argument("--network", default="lab", help="name of this run in the messages and the dashboard")
@@ -80,6 +100,9 @@ def main(argv=None) -> int:
                     help="a model bundle you trained yourself (joblib files can run code when loaded)")
     ap.add_argument("--rules-only", action="store_true",
                     help="run without the Random Forest: only the three rules can raise alerts")
+    ap.add_argument("--respond", choices=("watch", "block", "firewall"), default="watch",
+                    help="what to do about a source that keeps raising alerts (see above)")
+    ap.add_argument("--block-after", type=int, default=5, help="alerts from one source before it is blocked")
     ap.add_argument("--adaptive", action="store_true",
                     help="let the rule thresholds adapt (off: a short lab run has no baseline to learn)")
     ap.add_argument("--external-sources", default="", help="comma-separated IPs declared outside the network")
@@ -91,6 +114,12 @@ def main(argv=None) -> int:
 
     if args.list:
         list_interfaces()
+        return 0
+    if args.clear_firewall:
+        if not is_admin():
+            ap.error("--clear-firewall needs an administrator terminal")
+        system_rules().clear()
+        print("No SentinelAI lab rule is left in this machine's firewall.")
         return 0
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", args.network):
         ap.error("--network may hold letters, digits, - and _ only")
@@ -106,6 +135,20 @@ def main(argv=None) -> int:
         ap.error("--only filters a live capture; it is not applied to --pcap")
     if not args.rules_only and not args.model.is_file():
         ap.error(f"no model bundle at {args.model}. Copy the trained model there, or use --rules-only")
+
+    if args.block_after < 1:
+        ap.error("--block-after must be at least 1")
+    live_block = None
+    if args.respond != "watch":
+        if not args.iface:
+            ap.error("--respond needs a live capture (--iface)")
+        try:
+            targets = lab_targets(args.only, *own_addresses())
+        except ValueError as error:
+            ap.error(f"--respond {args.respond}: {error}")
+        if args.respond == "firewall" and not is_admin():
+            ap.error("--respond firewall needs an administrator terminal (right-click PowerShell, Run as administrator)")
+        live_block = LiveBlock(frozenset(targets), args.block_after, real_firewall=args.respond == "firewall")
 
     out = args.out or ROOT / "outputs" / "live_stream" / args.network
     db = out / "sentinelai_live.db"
@@ -131,7 +174,8 @@ def main(argv=None) -> int:
     timing = TimingStore(db)
     memory = TimedMemory(base, timing)
     detector = StreamingDetectionAgent(model_path, memory, adaptive=args.adaptive, timing=timing)
-    response = ResponseAgent(asset_inventory=inventory, containment=ContainmentEngine(SimulatedEnforcement(db), inventory))
+    response = ResponseAgent(asset_inventory=inventory, containment=ContainmentEngine(
+        SimulatedEnforcement(db), inventory, live_block=live_block))
     reports_dir = out / "reports"
     external = [ip.strip() for ip in args.external_sources.split(",") if ip.strip()]
     dispatcher = EventDispatcher(memory, InvestigationAgent(external_sources=external), response,
@@ -149,7 +193,15 @@ def main(argv=None) -> int:
     if args.iface:
         print(f"Filter: {bpf}\nCapturing. Stop with Ctrl+C.", flush=True)
     started = time.perf_counter()
-    pipeline.run()
+    firewall = LabFirewall(db, live_block.targets) if live_block and live_block.real_firewall else None
+    try:
+        if firewall:
+            firewall.start()
+            print(f"Real blocking is ON for {', '.join(sorted(live_block.targets))}, on this machine only.", flush=True)
+        pipeline.run()
+    finally:
+        if firewall:
+            firewall.stop()
     wall_s = time.perf_counter() - started
 
     if not len(capture):
@@ -184,6 +236,7 @@ def main(argv=None) -> int:
                        "techniques": [f"{t['technique_id']} ({t['support']})" for t in u["candidate_techniques"]],
                        "severity": severity.get((i, u["version"]))} for i, u in latest.items()],
         "containment": dict(Counter(f"{c['action']}:{c['operation']}" for c in base.read("ContainmentAction"))),
+        "respond": args.respond, "firewall_events": firewall_state(db)["events"],
         "latency": report["summary"], "dispatcher_errors": dispatcher.errors[:20],
         "contract_and_reference_errors": errors[:20],
         "audit_chain": base.verify_chain()["status"],

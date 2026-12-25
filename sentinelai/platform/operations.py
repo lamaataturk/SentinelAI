@@ -30,6 +30,7 @@ from sentinelai.platform.review_escalation import (REVIEWABLE_TECHNIQUES, Review
                                                    explain, record_reviewed_evidence)
 from sentinelai.reporting.reporting_agent import ReportingAgent
 from sentinelai.response.containment import ContainmentEngine
+from sentinelai.response.lab_firewall import firewall_state
 from sentinelai.response.response_agent import DEMO_ASSET_INVENTORY, ResponseAgent
 
 _LIVE_INCIDENT = re.compile(r"^inc-[A-Za-z0-9_.-]+-[0-9a-f]{12}$")
@@ -76,7 +77,8 @@ class Operations:
                                    f"{len(m.get('alert_ids', []))} alerts, {m.get('status')}"
                                    if m["message_type"] == "IncidentUpdate" else m.get("requested_by_reason"))})
         return {"status": status, "counts": counts, "recent_alerts": recent_alerts,
-                "recent_messages": recent_other,
+                "recent_messages": recent_other, "lab_firewall": firewall_state(self.db_path),
+                "blocklist": self.enforcement.blocklist(),
                 "note": ("Real packets captured on a lab network, turned into flows as they arrive."
                          if (status or {}).get("source_kind") == "capture" else
                          "A live run replays recorded AIT Netflow records as a stream; it is not packet capture.")}
@@ -135,11 +137,14 @@ class Operations:
                 "history": [{"message_id": m["message_id"], "operation": m["operation"], "producer": m["producer"],
                              "analyst": m["analyst"], "created_at": m["created_at"], "reason": m["reason"]}
                             for m in state["history"]]})
-        return {"items": items, "total": len(items),
+        firewall = firewall_state(self.db_path)
+        return {"items": items, "total": len(items), "lab_firewall": firewall,
                 "firewall_rules": self.enforcement.firewall_rules(),
                 "blocklist": self.enforcement.blocklist(),
                 "notifications": self.enforcement.notifications(),
-                "note": "Simulated enforcement layer only: no real firewall, host or network is changed."}
+                "note": ("Live lab run: blocks are also copied to the capture laptop's own firewall, only for the lab "
+                         "address it was started with. Every other action is simulated." if firewall["events"] else
+                         "Simulated enforcement layer only: no real firewall, host or network is changed.")}
 
     def incident_containment(self, incident_id: str) -> dict:
         out = self.containment(incident_id)

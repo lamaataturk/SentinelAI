@@ -1,6 +1,6 @@
 # Live capture on two laptops
 
-`scripts/run_live.py` replays recorded AIT flows. `scripts/run_capture.py` does the same with **real packets** from your own network: it builds flow records as the packets arrive and hands them to the same agents. Containment is still simulated.
+`scripts/run_live.py` replays recorded AIT flows. `scripts/run_capture.py` does the same with **real packets** from your own network: it builds flow records as the packets arrive and hands them to the same agents. By default containment is simulated; with `--respond firewall` the agent also blocks the attacking laptop for real (see "Let the agent act").
 
 ```text
 Laptop A (scripts/lab_traffic.py)  -- real packets -->  Laptop B (run_capture.py + dashboard)
@@ -34,7 +34,7 @@ python scripts/run_capture.py --iface "Wi-Fi" --only 192.168.43.10 --network lab
 python scripts/lab_traffic.py serve --bind 192.168.43.20
 ```
 ```powershell
-python scripts/run_platform.py --network lab1 --runs outputs/live_stream
+python scripts/run_platform.py --mode live --network lab1 --runs outputs/live_stream
 ```
 
 `--list` shows the interface names. If Windows asks whether Python may accept connections, allow it for **private** networks. Leave out `--rules-only` once the trained model is at `outputs/malak_random_forest.joblib`. Use a new `--network` name for every run.
@@ -45,7 +45,37 @@ On laptop A, one scenario at a time:
 python lab_traffic.py normal --target 192.168.43.20
 ```
 
-Open the dashboard at http://127.0.0.1:8501, page **Live Feed**. Stop the capture with Ctrl+C; it writes `capture_summary.json` and the reports.
+Open the dashboard at http://127.0.0.1:8501, page **Detection → Live feed**. Stop the capture with Ctrl+C; it writes `capture_summary.json` and the reports.
+
+## Let the agent act
+
+`--respond` decides what happens to a source that keeps raising alerts:
+
+| Option | What happens |
+|---|---|
+| `watch` (default) | The incident is Low, so it is logged and monitored only |
+| `block` | The agent also writes `block_ip` for the source, on the simulated layer |
+| `firewall` | The same, and laptop B's **own firewall really blocks laptop A** |
+
+For real blocking, open PowerShell on laptop B with **Run as administrator**:
+
+```powershell
+python scripts/run_capture.py --iface "Wi-Fi" --only 192.168.43.10 --network lab2 --rules-only --respond firewall
+```
+
+Start `scan` or `dns-large` on laptop A. After 5 alerts from A (`--block-after`), rule `CONTAIN-LIVE-BLOCK-SOURCE` blocks it. The live feed shows "Blocked now". On laptop A, http://192.168.43.20:8080 no longer opens and `lab_traffic.py` refuses to start. **Response & Control → Undo** removes the rule within a few seconds.
+
+How it stays safe:
+
+* Off by default. Only the single private address in `--only` can be blocked, never laptop B itself or the router.
+* The rule exists only on laptop B, for incoming traffic. It is removed by Undo and when the capture stops with Ctrl+C.
+* If the capture window is closed instead, the rule stays. The next `--respond firewall` run removes it, or run this as administrator:
+
+```powershell
+python scripts/run_capture.py --clear-firewall
+```
+
+What to say about it: the severity stays **Low**, because one weak technique is not proof. The block is a separate, reversible lab rule for repeated alerts. After an Undo the agent does not block that address again for the same incident. The messages keep `simulated: true`, because the agent itself only writes to the simulated blocklist; `run_capture.py` copies the block to the firewall and records it in the table `lab_firewall`.
 
 ## Scenarios
 
@@ -77,11 +107,24 @@ Measured on 25 December 2026 between two isolated virtual machines (Linux networ
 
 Each run has one flow more than its scenario because the script first asks the target whether it is the lab machine. A real `nmap -sT` scan of 1,000 ports was captured completely in three of three runs (2,000 of 2,000 packets). Commands: `run_capture.py --iface <interface> --only <A> --rules-only --minutes <m>` on the target and `lab_traffic.py <scenario> --target <B>` on the other machine.
 
+Real blocking, measured the same way on 25 December 2026 with `--respond firewall` and iptables instead of the Windows firewall:
+
+| Scenario | Laptop A before | After the scenario | After Undo |
+|---|---|---|---|
+| `scan` | page opens | **blocked** | page opens |
+| `dns-large` | page opens | **blocked** (until the capture ended) | not tried |
+| `normal` | page opens | page opens, no alert | not needed |
+
+**The Windows commands are covered by unit tests only.** Try them once on the real laptop before the presentation.
+
 ## Limits
+
+* **A blocked laptop still shows up in the feed.** Packets are captured before the firewall drops them, so new attempts can still raise alerts; they just get no answer.
+* Windows Defender Firewall must be on. A different firewall product may ignore these rules.
 
 * **Random Forest scores are not validated on this traffic.** The forest was trained on AIT networks. The three rules are what this demo shows.
 * **Alerts wait for the flow to finish**: at once for a refused port, about 0.3 s after a DNS answer, 2 s for an unanswered port. An open connection is scored after `--max-wait` seconds (default 5) with its totals so far, and can hold back later flows for that long, because the agents need flows in start order. Such a flow is shorter than its AIT equivalent.
-* IPv4 TCP and UDP only.
+* IPv4 TCP and UDP only, for the capture and for the block.
 * `rf_score` is 0 in `--rules-only` runs. That is a placeholder, not a prediction.
 * The dashboard shows flow references as "not checked", because it looks for AIT feature files. `run_capture.py` itself checks every reference at the end.
 * Every incident stays **Low**: flow evidence alone is weak (`docs/specs/4_response_agent.md`).

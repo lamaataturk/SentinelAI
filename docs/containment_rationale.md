@@ -31,6 +31,8 @@ Two design rules shape the whole catalogue:
 
 Critical also takes `block_ip` of the source, as for High.
 
+**Live lab only:** `CONTAIN-LIVE-BLOCK-SOURCE` can take `block_ip` at any severity. It is off by default and is switched on with `scripts/run_capture.py --respond block` or `firewall`. It needs 5 alerts (default) from one source that an evidence-backed technique names, and the source must be the lab address the operator listed. It fits because the target is known in advance, the block is reversible, and a repeating source should not have to wait for a human while the demo runs. It does not change the severity.
+
 ### How targets are chosen
 
 Targets are never guessed; they come from the alerts that the technique itself cites:
