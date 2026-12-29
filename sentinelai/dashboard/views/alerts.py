@@ -75,13 +75,15 @@ def _activity(stats: dict, detection: dict) -> None:
                 tooltip=[alt.Tooltip("utcyearmonthdatehoursminutes(start):T", format="%Y-%m-%d %H:%M",
                                      title="period start (UTC)"), "alerts"]).properties(
                 height=230, width="container"))
-    c1, c2 = st.columns(2)
-    with c1:
-        theme.section("Busiest sources")
-        st.altair_chart(_hosts_chart(detection["top_sources"], "Alerts sent"))
-    with c2:
-        theme.section("Busiest destinations")
-        st.altair_chart(_hosts_chart(detection["top_targets"], "Alerts received"))
+    for col, name, rows, title in zip(st.columns(2), ("Busiest sources", "Busiest destinations"),
+                                      (detection["top_sources"], detection["top_targets"]),
+                                      ("Alerts sent", "Alerts received")):
+        with col:
+            theme.section(name)
+            if rows:
+                st.altair_chart(_hosts_chart(rows, title))
+            else:                               # a live capture before its first alert
+                theme.empty("No alerts yet.")
 
 
 def _fusion_and_curves(data: dict) -> None:

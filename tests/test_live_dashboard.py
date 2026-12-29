@@ -112,6 +112,16 @@ def test_overview_says_when_the_real_firewall_was_changed(live_api, demo_setting
     assert "no real firewall, host or network is changed" not in text
 
 
+def test_activity_tab_opens_before_the_first_alert():
+    def script():
+        from sentinelai.dashboard.views import alerts
+        alerts._activity({"alert_activity": {"items": []}},
+                         {"score_histogram": [], "top_sources": [], "top_targets": []})
+    at = AppTest.from_function(script, default_timeout=30).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert _text(at).count("No alerts yet.") == 2
+
+
 def test_undo_without_an_analyst_name_is_refused(live_api):
     at = _page("containment", live_api)
     undo = next(b for b in at.button if b.label == "Undo" and "ct-undo-" in b.key)
