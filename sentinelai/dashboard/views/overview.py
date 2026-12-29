@@ -200,5 +200,6 @@ def render() -> None:
             ("Flow references", theme.esc("checked against " + f"{validation['flow_ids_available']:,}" + " flow IDs"
                                           if validation["flow_references_checked"] else "not checked")),
             ("Rule definitions", "not independently verified"),
-            ("Automatic actions", "simulated only: no real network is changed; undo or approve each action on the Response & Control page"),
+            ("Automatic actions", theme.esc(fetch("/api/containment")["note"]
+                                            + " Undo or approve each action on the Response & Control page.")),
         ], raw=True)

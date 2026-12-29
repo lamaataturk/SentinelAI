@@ -2,8 +2,10 @@
 rendered with Streamlit's AppTest against a running API on a temporary demo database."""
 import json
 import socket
+import sqlite3
 import threading
 import time
+from contextlib import closing
 
 import pytest
 import requests
@@ -13,6 +15,7 @@ from streamlit.testing.v1 import AppTest
 from sentinelai.detection.adaptive import ThresholdStore
 from sentinelai.platform.api import create_app
 from sentinelai.platform.metadata import set_meta
+from sentinelai.response.lab_firewall import SCHEMA
 
 
 def _free_port():
@@ -49,11 +52,11 @@ def _page_script(page: str, url: str):
 
     from sentinelai.dashboard import theme
     from sentinelai.dashboard.client import ApiClient
-    from sentinelai.dashboard.views import containment, live, rules, timing
+    from sentinelai.dashboard.views import containment, live, overview, rules, timing
 
     theme.apply()
     st.session_state["api_client"] = ApiClient(url)
-    {"live": live, "containment": containment, "rules": rules, "timing": timing}[page].render()
+    {"live": live, "containment": containment, "rules": rules, "timing": timing, "overview": overview}[page].render()
 
 
 def _page(page, url) -> AppTest:
@@ -95,6 +98,18 @@ def test_live_feed_lists_the_newest_alerts(live_api):
     at = _page("live", live_api)
     table = at.dataframe[0].value
     assert table["alert_id"].iloc[0] == "alert-0011" and len(table) == 11
+
+
+def test_overview_says_when_the_real_firewall_was_changed(live_api, demo_settings):
+    text = _text(_page("overview", live_api))
+    assert "no real firewall, host or network is changed" in text
+    with closing(sqlite3.connect(demo_settings.db_path)) as conn, conn:
+        conn.execute(SCHEMA)
+        conn.execute("INSERT INTO lab_firewall (ip, event, detail, at) VALUES (?, ?, ?, ?)",
+                     ("192.168.1.4", "blocked", "test", "2026-12-29T12:33:57.000Z"))
+    text = _text(_page("overview", live_api))
+    assert "copied to the capture laptop's own firewall" in text.replace("&#x27;", "'")
+    assert "no real firewall, host or network is changed" not in text
 
 
 def test_undo_without_an_analyst_name_is_refused(live_api):
