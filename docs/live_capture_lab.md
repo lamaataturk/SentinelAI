@@ -94,7 +94,33 @@ The last two are known blind spots of the rules, worth showing honestly. `lab_tr
 
 ## What was tested
 
-Measured on 25 December 2026 between two isolated virtual machines (Linux network namespaces) with real packets, `--rules-only`. **It has not been run on two Windows laptops yet.**
+### On two Windows laptops
+
+Measured on 29 December 2026 over Wi-Fi with real packets, the trained Random Forest, the three rules and the real Windows firewall. Laptop B ran this command for the scan run, and the same one with `--network final2` for the DNS run:
+
+```powershell
+python scripts/run_capture.py --iface "Wi-Fi" --only <A> --network final1b --respond firewall
+```
+
+Laptop A ran `lab_traffic.py normal` and then `scan` in the first run, and `dns-large` in the second. It opened the lab page before and after with `curl.exe -m 5 http://<B>:8080/lab`.
+
+| | `final1b`: `normal`, then `scan` | `final2`: `dns-large` |
+|---|---|---|
+| Flows in the run | 57 | 43 |
+| Alerts in the run | 32 (none from normal traffic) | 40 |
+| Raised by | 26 forest and `R-MANY-PORTS-5MIN`, 6 forest only | `R-DNS-LARGE-QUERY` on all 40 |
+| Incident | one, T1595 (weak), Low | one, T1048 (weak), Low |
+| Laptop A blocked | about 6 s after the scan started | about 4 s after the test started |
+| Lab page after the block | timed out after 5 s | timed out after 5 s |
+| Block removed | by Undo, and the page opened again | when the capture ended |
+| Detection latency, mean / max | 2.51 s / 5.13 s | 1.86 s / 3.09 s |
+| Dispatcher and contract errors | 0 | 0 |
+
+The counts, latencies and errors come from the summary that `run_capture.py` prints and saves as `capture_summary.json`. The block times compare its `FIREWALL` messages with the start of the test. The totals include laptop A's page checks, some of which also raised alerts. These are two short runs on one network. They show that the chain works, not how accurate the detection is.
+
+### Between two isolated Linux machines
+
+Measured on 25 December 2026 between two isolated virtual machines (Linux network namespaces) with real packets, `--rules-only`.
 
 | Scenario | Flows | Alerts | Technique | Severity |
 |---|---:|---:|---|---|
@@ -115,14 +141,12 @@ Real blocking, measured the same way on 25 December 2026 with `--respond firewal
 | `dns-large` | page opens | **blocked** (until the capture ended) | not tried |
 | `normal` | page opens | page opens, no alert | not needed |
 
-**The Windows commands are covered by unit tests only.** Try them once on the real laptop before the presentation.
-
 ## Limits
 
 * **A blocked laptop still shows up in the feed.** Packets are captured before the firewall drops them, so new attempts can still raise alerts; they just get no answer.
 * Windows Defender Firewall must be on. A different firewall product may ignore these rules.
-
-* **Random Forest scores are not validated on this traffic.** The forest was trained on AIT networks. The three rules are what this demo shows.
+* On Windows, the real block was tested with `scan` and `dns-large` only. Undo was tested after `scan` only.
+* **Random Forest scores are not validated on this traffic.** The forest was trained on AIT networks. It took part in the Windows scan run, but two short runs do not measure its accuracy.
 * **Alerts wait for the flow to finish**: at once for a refused port, about 0.3 s after a DNS answer, 2 s for an unanswered port. An open connection is scored after `--max-wait` seconds (default 5) with its totals so far, and can hold back later flows for that long, because the agents need flows in start order. Such a flow is shorter than its AIT equivalent.
 * IPv4 TCP and UDP only, for the capture and for the block.
 * `rf_score` is 0 in `--rules-only` runs. That is a placeholder, not a prediction.

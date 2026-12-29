@@ -16,7 +16,7 @@
 ## 2. Simulated enforcement
 
 * Containment runs only on a **simulated layer**: tables in the shared-memory SQLite file (mock firewall, mock blocklist, simulated pages). No real firewall, host, DNS server or network is changed. One opt-in exception: a live lab capture started with `--respond firewall` copies a block of the listed lab address to the capture laptop's own firewall (`docs/live_capture_lab.md`). The message contract refuses any containment action that is not marked `simulated` and `reversible`.
-* **What this cannot show:** whether a real block or isolation would have stopped the attack, how quickly a real firewall applies a rule, or what the side effects on legitimate users would be.
+* **What this cannot show:** whether a real block or isolation would have stopped the attack, how quickly a real firewall applies a rule, or what the side effects on legitimate users would be. The two-laptop lab did show a real Windows firewall block cutting off the sender, but only for two safe test scenarios (`docs/live_capture_lab.md`).
 * **What it does show:** that the agent chooses proportionate actions, on targets taken from cited evidence, with a full audit trail, undo, and analyst confirmation for critical assets. The reasoning is in `docs/containment_rationale.md`.
 * **Consequence of the evidence-based policy.** On the AIT test networks, detector alerts alone only give weak support, so incidents are rated Low and containment only logs and watches (`CONTAIN-LOW-LOG`, `CONTAIN-LOW-WATCH`) until an analyst confirms evidence. Stronger actions (block, isolate) appear only after reviewed evidence raises the severity. This is deliberate: acting hard on weak evidence would block innocent hosts.
 
