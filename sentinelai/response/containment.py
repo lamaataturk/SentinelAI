@@ -96,6 +96,16 @@ def undo_instructions(action: str, target: str | None, action_id: str) -> str:
             "the real network was never touched.")
 
 
+# Reason text of a block_ip that run_capture.py --respond firewall also puts in the laptop's own firewall.
+REAL_BLOCK_TEXT = "Block {target}; run_capture.py copies this block to the capture laptop's own firewall."
+
+
+def copied_to_firewall(message: dict) -> bool:
+    """True when this automatic block is also meant for the capture laptop's own firewall."""
+    return (message["action"] == "block_ip"
+            and REAL_BLOCK_TEXT.format(target=message["target"]["value"]) in message["reason"])
+
+
 @dataclass
 class PlannedAction:
     action: str
@@ -315,7 +325,7 @@ class ContainmentEngine:
             undo = undo_instructions(planned.action, planned.target, action_id)
             if planned.action == "block_ip" and self.live_block and self.live_block.real_firewall \
                     and planned.target in self.live_block.targets:
-                text = f"Block {planned.target}; run_capture.py copies this block to the capture laptop's own firewall."
+                text = REAL_BLOCK_TEXT.format(target=planned.target)
                 undo = (f"Undo removes the block entry for {planned.target}; run_capture.py then removes the real rule "
                         "on the capture laptop. Dashboard: Response & Control page, "
                         f"action {action_id}, button Undo; API: POST /api/containment/{action_id}/undo.")
@@ -478,9 +488,13 @@ def containment_report(memory, incident_id: str) -> str | None:
     assessment_ids = list(dict.fromkeys(m["assessment_id"] for m in messages))
     assessment = memory.get(assessment_ids[-1])
     inc_ref = f"[Incident: {incident_id}]"
-    lines = [f"# Containment report: {incident_id}", "",
-             "All actions ran on the SIMULATED enforcement layer (tables in the shared-memory file). "
-             "No real network, firewall or host was changed.", "", "## What was detected", ""]
+    real = [s["first"]["target"]["value"] for s in states.values() if copied_to_firewall(s["first"])]
+    where = ("All actions ran on the SIMULATED enforcement layer (tables in the shared-memory file). "
+             "No real network, firewall or host was changed." if not real else
+             f"Live lab run: run_capture.py copies the block of {', '.join(real)} to the capture laptop's own "
+             "firewall, and removes it after an undo or when the capture ends. Every other action ran only on the "
+             "SIMULATED enforcement layer (tables in the shared-memory file).")
+    lines = [f"# Containment report: {incident_id}", "", where, "", "## What was detected", ""]
     if incident is not None:
         techniques = ", ".join(f"{t['technique_id']} ({t['support']})" for t in incident["candidate_techniques"]
                                if t["support"] != "unmapped") or "no evidence-backed technique"
@@ -494,7 +508,7 @@ def containment_report(memory, incident_id: str) -> str | None:
         lines.append(f"- {assessment['severity']} by policy {assessment['policy_rule_id']} "
                      f"(incident version {assessment['incident_version']}). {a_ref}")
         lines += [f"- {reason} {a_ref}" for reason in assessment["severity_reasons"]]
-    lines += ["", "## Actions taken (simulated) and when", ""]
+    lines += ["", "## Actions taken and when" if real else "## Actions taken (simulated) and when", ""]
     for state in states.values():
         first, latest = state["first"], state["latest"]
         target = first["target"]["value"] or "no target"
@@ -514,6 +528,8 @@ def containment_report(memory, incident_id: str) -> str | None:
             lines.append(f"- {state['action_id']} ({latest['action']}): not applied yet; confirm or decline "
                          f"it on the Response & Control page. [Containment: {latest['message_id']}]")
         else:
-            lines.append(f"- {state['action_id']} ({latest['action']}): {latest['undo']} "
+            undo = latest["undo"].replace("; the real network was never touched", " for this action") if real \
+                else latest["undo"]
+            lines.append(f"- {state['action_id']} ({latest['action']}): {undo} "
                          f"[Containment: {latest['message_id']}]")
     return "\n".join(lines) + "\n"

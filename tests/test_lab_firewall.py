@@ -8,9 +8,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 
 import run_capture  # noqa: E402
+from sentinelai.assistant.corpus import build_corpus  # noqa: E402
 from sentinelai.contracts.messages import validate_bundle  # noqa: E402
 from sentinelai.platform.shared_memory import SharedMemory  # noqa: E402
-from sentinelai.response.containment import ContainmentEngine, LiveBlock, analyst_decision  # noqa: E402
+from sentinelai.reporting.reporting_agent import ReportingAgent  # noqa: E402
+from sentinelai.response.containment import (ContainmentEngine, LiveBlock, analyst_decision,  # noqa: E402
+                                             containment_report)
 from sentinelai.response.enforcement import SimulatedEnforcement  # noqa: E402
 from sentinelai.response.lab_firewall import (RULE_NAME, LabFirewall, LinuxRules, WindowsRules,  # noqa: E402
                                               firewall_state, lab_targets)
@@ -57,6 +60,20 @@ def test_a_repeating_listed_source_is_blocked_and_severity_stays_low(memory):
     assert block["catalogue_rule"] == "CONTAIN-LIVE-BLOCK-SOURCE" and "real rule" in block["undo"]
     assert "never touched" not in block["undo"]
     assert validate_bundle(memory.read()) == []
+
+
+@pytest.mark.parametrize("real", [True, False])
+def test_reports_and_assistant_say_whether_the_block_was_real(memory, real):
+    _act(memory, LiveBlock(frozenset({SOURCE}), after=1, real_firewall=real))
+    report = containment_report(memory, "inc-0002")
+    section = ReportingAgent._containment_section(memory, "inc-0002")
+    [doc] = [d for d in build_corpus(memory.read(), with_workflow=False)
+             if d.kind == "containment" and "block_ip" in d.text]
+    for text in (report, section, doc.text):
+        assert ("the capture laptop's own firewall" in text) == real
+    assert ("No real network, firewall or host was changed" in report) != real
+    assert ("No real network was modified" in doc.text) != real
+    assert ("(simulated)" in section) != real
 
 
 @pytest.mark.parametrize("live_block", [None, LiveBlock(frozenset({SOURCE}), after=50),

@@ -143,13 +143,14 @@ class ReportingAgent:
 
     @staticmethod
     def _containment_section(memory, incident_id):
-        """Section 12 (only when the Response Agent acted): the simulated containment report."""
+        """Section 12 (only when the Response Agent acted): the containment report."""
         text = containment_report(memory, incident_id)
         if not text:
             return ""
         body = text.split("\n", 1)[1]           # drop the stand-alone title
         body = body.replace("\n## ", "\n### ")
-        return "\n## 12. Containment Actions (simulated)\n" + body
+        simulated = " (simulated)" if "Actions taken (simulated)" in body else ""   # not after a real lab block
+        return f"\n## 12. Containment Actions{simulated}\n" + body
 
     def generate_report(
         self,

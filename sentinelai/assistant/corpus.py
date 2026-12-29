@@ -305,8 +305,8 @@ def _workflow_docs(u: dict, record: dict) -> list[EvidenceDoc]:
     return docs
 
 def _containment_docs(messages: list[dict], incident_id: str) -> list[EvidenceDoc]:
-    """Read-only summaries of simulated containment actions and their history."""
-    from sentinelai.response.containment import action_states
+    """Read-only summaries of containment actions (simulated, or a real lab block) and their history."""
+    from sentinelai.response.containment import action_states, copied_to_firewall
 
     relevant = [
         m for m in messages
@@ -326,8 +326,9 @@ def _containment_docs(messages: list[dict], incident_id: str) -> list[EvidenceDo
             for m in history
         )
 
+        real = copied_to_firewall(first)
         text = (
-            f"Simulated containment action {action_id} "
+            f"{'Containment' if real else 'Simulated containment'} action {action_id} "
             f"for incident {incident_id}. "
             f"Action: {latest['action']}. "
             f"Target: {target or 'none'}. "
@@ -336,7 +337,9 @@ def _containment_docs(messages: list[dict], incident_id: str) -> list[EvidenceDo
             f"Latest event reason: {latest['reason']} "
             f"Operation history: {operations}. "
             f"Latest analyst: {latest.get('analyst') or 'none'}. "
-            "This action is simulated. No real network was modified."
+            + ("In this live lab run, run_capture.py copies this block to the capture laptop's own firewall and "
+               "removes it after an undo or when the capture ends." if real else
+               "This action is simulated. No real network was modified.")
         )
 
         docs.append(EvidenceDoc(
