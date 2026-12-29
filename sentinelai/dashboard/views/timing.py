@@ -22,12 +22,13 @@ def _fmt(v):
     return f"{v * 1000:.1f} ms" if v < 1 else f"{v:.2f} s"
 
 
-def render() -> None:
+def render(embedded: bool = False) -> None:
     sys_info = system()
-    theme.header("Timing",
-                 "Wall-clock time of each stage in the live replay: flow event, ingest, detection, alert, incident, "
-                 "assessment, containment and report. Event = when the replay clock reached the flow's start.")
-    theme.demo_banner(sys_info)
+    if not embedded:
+        theme.header("Timing",
+                     "Wall-clock time of each stage in the live replay: flow event, ingest, detection, alert, incident, "
+                     "assessment, containment and report. Event = when the replay clock reached the flow's start.")
+        theme.demo_banner(sys_info)
     data = fetch("/api/timing")
     s = data["summary"]
     if not data["alerts_measured"]:

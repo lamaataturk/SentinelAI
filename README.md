@@ -47,6 +47,8 @@ Disable parts with `--no-adaptive` or `--no-containment`. Critical assets: `--as
 
 Feature correlation of the 11 model features (Pearson, Spearman, label, heatmaps): `python scripts/feature_correlation.py --model outputs/malak_random_forest.joblib`, explained in `docs/evaluation/feature_correlation.md`.
 
+Weighted voting and stacking against RF OR rules, training against test results, ROC curves, class distribution and time plots: `docs/evaluation/fusion.md`. OR stays the default; `--decision-policy fusion --fusion-model configs/fusion/vote.json` uses a weighted vote instead.
+
 ## Quick start (demo with fixtures)
 
 ```

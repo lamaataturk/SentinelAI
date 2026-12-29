@@ -13,6 +13,8 @@ the answer is never silently produced by a different setup.
 """
 from __future__ import annotations
 
+import re
+
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -25,6 +27,8 @@ from .graph import build_graph, graph_retrieve
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 RRF_K = 60
+SCOPE_WALK_WEIGHT = 0.35
+GENERAL_QUOTA = 2
 
 
 class TfidfEmbeddings:
@@ -105,12 +109,29 @@ class HybridRetriever:
                        "fingerprint": self.fingerprint}
 
     def vector(self, question: str, incident_id: str | None, k: int) -> list[tuple[str, float]]:
-        where = {"incident_id": {"$in": [incident_id, ""]}} if incident_id else None
+        # Incident in scope: that incident's documents plus ATT&CK / Kill Chain / playbook knowledge.
+        # Project documentation answers general questions only, never one about an incident's evidence.
+        where = ({"$and": [{"incident_id": {"$in": [incident_id, ""]}}, {"kind": {"$ne": "project"}}]}
+                 if incident_id else None)
         results = self.store.similarity_search_with_relevance_scores(question, k=k, filter=where)
-        return [(doc.metadata.get("id") or doc.id, float(score)) for doc, score in results]
+        return [(doc.id or doc.metadata.get("id"), float(score)) for doc, score in results]
+
+    def _vector_where(self, question: str, where: dict, k: int) -> list[tuple[str, float]]:
+        results = self.store.similarity_search_with_relevance_scores(question, k=k, filter=where)
+        return [(doc.id or doc.metadata.get("id"), float(score)) for doc, score in results]
 
     def retrieve(self, question: str, incident_id: str | None = None, k: int = 8, mode: str = "hybrid") -> list[Hit]:
         vec = self.vector(question, incident_id, k * 2) if mode in ("hybrid", "vector") else []
+        if incident_id is None and vec and mode in ("hybrid", "vector") and any(
+                d.kind == "project" for d in self.docs.values()):
+            # General question: the (long) project documentation can crowd the run's evidence out
+            # (or the reverse), so each half keeps its best GENERAL_QUOTA passages and the rest is
+            # ordered by relevance.
+            project = self._vector_where(question, {"kind": "project"}, k * 2)
+            evidence = self._vector_where(question, {"kind": {"$ne": "project"}}, k * 2)
+            head = project[:GENERAL_QUOTA] + evidence[:GENERAL_QUOTA]
+            tail = project[GENERAL_QUOTA:] + evidence[GENERAL_QUOTA:]
+            vec = sorted(head, key=lambda x: -x[1]) + sorted(tail, key=lambda x: -x[1])
         gra = graph_retrieve(self.graph, question, incident_id, k=k * 2) if mode in ("hybrid", "graph") else []
         fused: dict[str, Hit] = {}
         for rank, (doc_id, _) in enumerate(vec):
@@ -119,12 +140,26 @@ class HybridRetriever:
             hit = fused.setdefault(doc_id, Hit(self.docs[doc_id], 0.0))
             hit.score += 1.0 / (RRF_K + rank + 1)
             hit.via.append("vector")
+        scope = f"incident-node:{incident_id}" if incident_id else None
         for rank, (doc_id, _, path) in enumerate(gra):
             hit = fused.setdefault(doc_id, Hit(self.docs[doc_id], 0.0))
-            hit.score += 1.0 / (RRF_K + rank + 1)
+            # The walk from the incident in scope reaches ALL of its documents whatever the question
+            # is; at full weight it crowded the question-matched passages out (every answer was the
+            # same workflow statements). It now only breaks ties; walks from entities the question
+            # names (IPs, techniques, stages, other incidents) keep full weight, and so do the
+            # incident's overview documents (incident summary, assessment).
+            weight = (SCOPE_WALK_WEIGHT if scope and path and path[0] == scope
+                      and self.docs[doc_id].kind not in ("incident", "assessment") else 1.0)
+            hit.score += weight / (RRF_K + rank + 1)
             hit.via.append("graph")
             hit.graph_path = path
-        return sorted(fused.values(), key=lambda h: (-h.score, h.doc.doc_id))[:k]
+        hits = sorted(fused.values(), key=lambda h: (-h.score, h.doc.doc_id))[:k]
+        # A general question about the incidents always gets the run overview: top-k retrieval alone
+        # cannot list every incident (the assistant once answered "a single incident" with two).
+        if incident_id is None and "run:overview" in self.docs and re.search(r"\bincidents?\b", question, re.I) \
+                and all(h.doc.doc_id != "run:overview" for h in hits):
+            hits = (hits[:k - 1] if len(hits) >= k else hits) + [Hit(self.docs["run:overview"], 0.0, ["overview"])]
+        return hits
 
 
 def _slug(text: str) -> str:

@@ -50,17 +50,20 @@ def _kill_chain(stages: list[dict]) -> str:
     return f"<div class='sx-kc'>{''.join(cells)}</div>"
 
 
-def render() -> None:
+def render(incident_id: str | None = None, embedded: bool = False) -> None:
+    """Whole page, or (incident_id given) the frameworks view of that incident inside the incident workspace."""
     sys_info = system()
-    theme.header("MITRE ATT&CK & Cyber Kill Chain",
-                 "Possible techniques and attack stages, with the evidence behind each one.")
-    theme.demo_banner(sys_info)
+    if not embedded:
+        theme.header("MITRE ATT&CK & Cyber Kill Chain",
+                     "Possible techniques and attack stages, with the evidence behind each one.")
+        theme.demo_banner(sys_info)
 
-    incidents = fetch("/api/incidents")["items"]
-    if not incidents:
-        theme.empty("No incidents stored yet.")
-        return
-    incident_id = incident_picker(incidents)
+    if incident_id is None:
+        incidents = fetch("/api/incidents")["items"]
+        if not incidents:
+            theme.empty("No incidents stored yet.")
+            return
+        incident_id = incident_picker(incidents)
     fw = fetch(f"/api/incidents/{incident_id}/frameworks", max_evidence=MAX_EVIDENCE)
     st.caption("Nothing on this page is confirmed. Only an analyst can confirm a finding after "
                "reviewing the evidence.")

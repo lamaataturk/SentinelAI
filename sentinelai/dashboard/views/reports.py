@@ -45,8 +45,10 @@ def _validation_panel(v: dict) -> None:
             theme.html_block(f"<div class='sx-muted'>• {theme.esc(text)}</div>")
 
 
-def _generate(sys_info: dict, reports: list[dict]) -> None:
+def _generate(sys_info: dict, reports: list[dict], incident_id: str | None = None) -> None:
     current = fetch("/api/assessments", current_only="true", max_refs=30)["items"]
+    if incident_id:
+        current = [a for a in current if a["incident_id"] == incident_id]
     reported = {r["assessment_id"] for r in reports if r["generated"]}
     with st.expander("Generate a report with the Reporting Agent", expanded=not reports):
         if not current:
@@ -56,7 +58,7 @@ def _generate(sys_info: dict, reports: list[dict]) -> None:
                                    f"{a['severity']}" + (" · report exists" if a["message_id"] in reported else "")
                   for a in current}
         pick = st.selectbox("Assessment", list(labels), format_func=labels.get, key="rep-gen-pick")
-        if st.button("Generate report", type="primary"):
+        if st.button("Generate report", type="primary", key="rep-gen-go"):
             try:
                 _, report = client().post("/api/reports", {"assessment_id": pick})
                 st.session_state["report_id"] = report["request_id"]
@@ -66,18 +68,23 @@ def _generate(sys_info: dict, reports: list[dict]) -> None:
                 theme.banner(f"Report not generated: {exc.detail}", "error")
 
 
-def render() -> None:
+def render(incident_id: str | None = None, embedded: bool = False) -> None:
+    """All reports, or (incident_id given) the reports of one incident inside the incident workspace."""
     sys_info = system()
-    theme.header("Incident Reports", "Markdown reports written by the Reporting Agent (L-4).")
-    theme.demo_banner(sys_info)
+    if not embedded:
+        theme.header("Incident Reports", "Markdown reports written by the Reporting Agent (L-4).")
+        theme.demo_banner(sys_info)
     if flash := st.session_state.pop("rep-flash", None):
         st.success(flash)
 
     reports = fetch("/api/reports")["items"]
-    _generate(sys_info, reports)
+    if incident_id:
+        reports = [r for r in reports if r["incident_id"] == incident_id]
+    _generate(sys_info, reports, incident_id)
 
     if not reports:
-        theme.empty("No report requests stored yet.")
+        theme.empty("No report requests stored yet." if not incident_id else
+                    f"No report has been requested for {incident_id} yet; generate one above.")
         _validation_panel(fetch("/api/validation"))
         return
 
@@ -102,11 +109,16 @@ def render() -> None:
             theme.severity_badge(report["severity"])
             + theme.badge(f"Incident {report['incident_id']}", "#818CF8")
             + theme.badge(f"Assessment {report['assessment_id']} (v{report['assessment_incident_version']})", "#38BDF8")
-            + (theme.badge("Demo fixtures", "#FBBF24") if report["is_demo_data"] else theme.badge("Agent output", "#94A3B8"))
+            + (theme.badge("Demo data", "#FBBF24") if report["is_demo_data"] else theme.badge("Agent output", "#94A3B8"))
             + ("" if report["is_current"] else theme.badge("Older incident version", "#F97316"))
         )
         st.caption(f"Requested {theme.fmt_ts(report['requested_at'])} by {report['requested_by']} "
                    f"({report['reason']}) · generated {theme.fmt_ts(report['generated_at']) or 'not yet'}")
+        if report.get("is_stale"):
+            later = report["newer_analyst_actions"]
+            theme.banner(f"This report is older than {len(later)} analyst action(s) on this incident "
+                         f"(latest: {later[-1]['what']} at {theme.fmt_ts(later[-1]['at'])}). It does not show them; "
+                         "generate the report again to include them.", "warn")
     with c2:
         if report["generated"]:
             try:
@@ -115,13 +127,16 @@ def render() -> None:
                                    mime="text/markdown", type="primary")
             except ApiError as exc:
                 theme.banner(f"Download unavailable: {exc.detail}", "error")
-            try:
-                evidence = client().download(f"/api/reports/{request_id}/evidence")
-                st.download_button("Download evidence CSV", data=evidence, file_name=f"{request_id}.evidence.csv",
-                                   mime="text/csv")
-            except ApiError:
+            if report.get("has_evidence_export", True):
+                try:
+                    evidence = client().download(f"/api/reports/{request_id}/evidence")
+                    st.download_button("Download evidence CSV", data=evidence,
+                                       file_name=f"{request_id}.evidence.csv", mime="text/csv")
+                except ApiError:
+                    st.caption("Evidence export unavailable.")
+            else:
                 st.caption("No separate evidence export: small incidents list every alert in the report.")
-        if st.button("Open the incident", key="rep-open-inc"):
+        if not incident_id and st.button("Open the incident", key="rep-open-inc"):
             nav.go("incidents", incident_id=report["incident_id"])
 
     if report["content"]:

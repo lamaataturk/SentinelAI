@@ -20,7 +20,8 @@ class ApiClient:
 
     def _call(self, method: str, path: str, **kwargs):
         try:
-            response = self.session.request(method, f"{self.base_url}{path}", timeout=self.timeout, **kwargs)
+            kwargs.setdefault("timeout", self.timeout)
+            response = self.session.request(method, f"{self.base_url}{path}", **kwargs)
         except requests.RequestException as exc:
             raise ApiError(None, f"Cannot reach the API at {self.base_url} ({type(exc).__name__}).") from exc
         if response.status_code >= 400:
@@ -38,8 +39,8 @@ class ApiClient:
         params = {k: v for k, v in params.items() if v is not None and v != ""}
         return self._call("GET", path, params=params).json()
 
-    def post(self, path: str, payload: dict):
-        response = self._call("POST", path, json=payload)
+    def post(self, path: str, payload: dict, timeout: float | None = None):
+        response = self._call("POST", path, json=payload, **({"timeout": timeout} if timeout else {}))
         return response.status_code, response.json()
 
     def download(self, path: str) -> bytes:

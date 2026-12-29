@@ -91,11 +91,12 @@ def finding_card(f: dict) -> None:
                 theme.empty("No alert is linked to this finding.")
 
 
-def render() -> None:
+def render(embedded: bool = False) -> None:
     sys_info = system()
-    theme.header("Behavioural Findings",
-                 "Unusual host behaviour found by a label-free baseline, and how much of it existing alerts already explain.")
-    theme.demo_banner(sys_info)
+    if not embedded:
+        theme.header("Behavioural Findings",
+                     "Unusual host behaviour found by a label-free baseline, and how much of it existing alerts already explain.")
+        theme.demo_banner(sys_info)
     data = fetch("/api/findings", limit=1)
     if data.get("error"):
         theme.banner(f"Behavioural findings are unavailable: {data['error']}", "warn")

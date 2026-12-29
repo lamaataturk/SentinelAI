@@ -138,12 +138,13 @@ def test_full_app_starts_on_the_overview(live_api):
     at.run()
     assert not at.exception, [e.value for e in at.exception]
     text = _text(at)
-    assert "Security Operations Overview" in text and "DEMONSTRATION DATA" in text
+    assert "Security Operations Overview" in text and "Mode: demo" in text
+    assert "fixtures/*.json" not in text and "DEMONSTRATION DATA" not in text   # file descriptions removed
     assert "API online" in text
 
 
 @pytest.mark.parametrize("page, expected", [
-    ("overview", ["Security Operations Overview", "DEMONSTRATION DATA", ">11<", "inc-0001"]),
+    ("overview", ["Security Operations Overview", ">11<", "inc-0001"]),
     ("alerts", ["What the Detection Agent flagged", "11 alert(s) match", "not a calibrated probability"]),
     ("incidents", ["Incident Investigation", "inc-0001", "Severity: High", "Possible incident, not confirmed"]),
     ("frameworks", ["Cyber Kill Chain", "Possible T1595", "Nothing on this page is confirmed"]),

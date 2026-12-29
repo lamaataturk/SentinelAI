@@ -8,14 +8,17 @@ down to their original flows, and the Response Agent's assessment.
 """
 from __future__ import annotations
 
+from collections import Counter
+
 import altair as alt
 import pandas as pd
 import streamlit as st
 
 from sentinelai.dashboard import nav, theme
+from sentinelai.dashboard.views import assistant, containment, frameworks, reports, reviews
 from sentinelai.dashboard.views.alerts import METHOD_NAMES, alert_detail
 from sentinelai.dashboard.client import ApiError
-from sentinelai.dashboard.views.common import client, fetch, incident_picker, system
+from sentinelai.dashboard.views.common import client, fetch, incident_picker, system, tabs
 
 MAX_EVENTS = 300      # above this many alerts the story is grouped by alert type
 PAGE_SIZE = 100
@@ -91,7 +94,7 @@ def _five_questions(inc: dict, current: dict | None, timeline: dict, graph: dict
 # ------------------------------------------------------------------ story
 def _activity_by_type(timeline: dict) -> alt.Chart:
     df = pd.DataFrame(timeline["buckets"])
-    df["start"] = pd.to_datetime(df["start"])
+    df["start"] = pd.to_datetime(df["start"], format="ISO8601")
     minutes = timeline["bucket_minutes"]
     unit = f"{minutes} min" if minutes < 60 else (f"{minutes // 60} h" if minutes < 1440 else f"{minutes // 1440} day")
     return alt.Chart(df).mark_bar().encode(
@@ -178,6 +181,33 @@ def _story(inc: dict, timeline: dict) -> None:
         theme.empty("None of this incident's alerts are stored.")
 
 
+def _version_changes(previous: dict, item: dict) -> list[str]:
+    """What changed from one incident version to the next (alerts, hosts, techniques, stages,
+    confidence, severity), from the stored IncidentUpdates and Assessments only."""
+    delta = item["alert_count"] - previous["alert_count"]
+    lines = [f"alerts {previous['alert_count']:,} → {item['alert_count']:,} ({delta:+,})"]
+    if "ip_count" in item and item.get("ip_count") != previous.get("ip_count"):
+        lines.append(f"IP addresses {previous.get('ip_count', 0):,} → {item['ip_count']:,}")
+    for field, label in (("techniques", "technique"), ("stages", "stage")):
+        before, after = previous.get(field) or {}, item.get(field) or {}
+        for key in sorted(set(after) - set(before)):
+            lines.append(f"{label} {key.replace('_', ' ')} added ({after[key]} support)")
+        for key in sorted(set(before) - set(after)):
+            lines.append(f"{label} {key.replace('_', ' ')} removed")
+        for key in sorted(set(before) & set(after)):
+            if before[key] != after[key]:
+                lines.append(f"{label} {key.replace('_', ' ')} support {before[key]} → {after[key]}")
+    if item.get("end_time") and item.get("end_time") != previous.get("end_time"):
+        lines.append(f"incident end {previous.get('end_time')} → {item['end_time']}")
+    if item["confidence"] != previous["confidence"]:
+        lines.append(f"link confidence {previous['confidence']} → {item['confidence']}")
+    if item["severity"] != previous["severity"]:
+        lines.append(f"severity {previous['severity'] or 'unassessed'} → {item['severity'] or 'unassessed'}")
+    if item["new_observations"]:
+        lines.append(f"{len(item['new_observations'])} new observation group(s) cited")
+    return lines
+
+
 def _version_progression(versions: dict) -> None:
     items = versions["items"]
     if len(items) < 2:
@@ -194,9 +224,12 @@ def _version_progression(versions: dict) -> None:
     theme.html_block(" <span class='sx-muted'>→</span> ".join(
         theme.badge(theme.esc(label), _support_color("strong") if label.endswith("Medium") else "#94A3B8")
         for label in labels))
-    for item in items[1:]:
+    for previous, item in zip(items, items[1:]):
+        changes = _version_changes(previous, item)
         with st.expander(f"v{item['version']} changes · {item['severity'] or 'unassessed'} · "
-                         f"{len(item['new_observations'])} new observation group(s)"):
+                         f"{changes[0]}"):
+            for line in changes:
+                theme.html_block(f"<div class='sx-tl-text'>• {theme.esc(line)}</div>")
             if not item["new_observations"]:
                 st.caption("No new raw-log observations were cited by this version.")
             for observation in item["new_observations"]:
@@ -276,7 +309,7 @@ def _behavioral_signals(incident_id: str, version: int) -> None:
     offset = (page - 1) * page_size
     data = fetch(f"/api/incidents/{incident_id}/signals", version=version,
                  limit=page_size, offset=offset)
-    theme.section(f"Behavioral anomaly signals ({data['total']:,})")
+    theme.section(f"Behavioural anomaly signals, Isolation Forest ({data['total']:,})")
     theme.banner("An anomaly score marks deviation from the training-network behavior. It is not a probability, "
                  "attack confirmation, ATT&CK mapping, or severity input. Review the cited flow and its source "
                  "provenance before drawing conclusions.", "info")
@@ -413,7 +446,8 @@ def _alerts_and_evidence(inc: dict, incident_id: str, version: int) -> None:
     page = st.session_state.get(f"inc-al-page-{incident_id}", 1)
     data = fetch(f"/api/incidents/{incident_id}/alerts", version=version, limit=PAGE_SIZE,
                  offset=(page - 1) * PAGE_SIZE, sort="score" if order.startswith("Highest") else "time",
-                 kind=None if kind == "All" else kind)
+                 kind=None if kind == "All" else kind,
+                 alert_id=st.session_state.get(f"ev-alert-{incident_id}"))
     with kind_slot:
         st.selectbox("Alert type", ["All"] + list(data["kind_counts"]), key=f"inc-al-kind-{incident_id}",
                      format_func=lambda k: k if k == "All" else f"{k} ({data['kind_counts'].get(k, 0):,})")
@@ -437,16 +471,27 @@ def _alerts_and_evidence(inc: dict, incident_id: str, version: int) -> None:
             "Rules": ", ".join(a["rule_hits"]) or "none",
         } for a in alerts]), hide_index=True, height=min(380, 38 + 35 * len(alerts)),
             column_config={"RF score": st.column_config.ProgressColumn(
-                "RF score", min_value=0.0, max_value=1.0, format="%.2f")})
+                "RF score", min_value=0.0, max_value=1.0, format="%.3f")})
     if inc["missing_alerts"]:
         theme.banner(f"{inc['missing_alerts_total']} referenced alert(s) not found in shared memory: "
                      + ", ".join(inc["missing_alerts"]), "error")
 
     theme.section("Evidence explorer: incident → incident version → alert → original flow")
-    key = f"ev-alert-{incident_id}"
+    # The selection is kept per incident VERSION, so an alert picked in one version never
+    # appears under another version's chip. An alert linked from the Detection page
+    # (ev-alert-<incident>) is used only if it belongs to the version on screen.
+    key = f"ev-alert-{incident_id}-v{version}"
     choices = [a["message_id"] for a in alerts]
+    linked = st.session_state.get(f"ev-alert-{incident_id}")
+    if linked:
+        if linked in choices or data.get("contains_alert"):
+            st.session_state[key] = linked
+            st.session_state.pop(f"ev-alert-{incident_id}", None)
+        else:
+            st.caption(f"Alert {linked} is not part of version {version} of this incident; "
+                       "showing this version's alerts instead.")
     if st.session_state.get(key) and st.session_state[key] not in choices:
-        choices = [st.session_state[key]] + choices
+        choices = [st.session_state[key]] + choices   # same version, on another page
     if not choices:
         return
     picked = st.selectbox("Alert", choices, key=key)
@@ -507,20 +552,11 @@ def _assessment(inc: dict, current: dict | None, incident_id: str) -> None:
                    + ", ".join(f"v{a['incident_version']} {a['severity']} ({a['policy_rule_id']})" for a in outdated))
 
 
-CLAIM_LABELS = {"observed_fact": ("Observed fact", "#E2E8F0"), "model_estimate": ("Model estimate", "#A78BFA"),
-                "hypothesis": ("Hypothesis to check", "#EAB308"), "reference": ("ATT&CK / playbook reference", "#22D3EE")}
-STATUS_TEXT = {"answered": ("Answered from stored evidence", "#22C55E"),
-               "insufficient_evidence": ("Not in the evidence", "#94A3B8"),
-               "llm_unavailable": ("No language model: evidence extracts", "#EAB308"),
-               "refused": ("Question refused", "#EF4444")}
-
-
 def _ask(incident_id: str, inc: dict) -> None:
     """Retrieval-augmented questions about this incident (advisory; cited and checked in code)."""
-    try:
-        status = client().get("/api/assistant/status")
-    except ApiError as exc:
-        theme.empty(f"The assistant is not available: {exc.detail}")
+    status, error = assistant.assistant_status()
+    if error:
+        theme.empty(error)
         return
     if not status["installed"]:
         theme.empty("The assistant needs its optional dependencies: pip install -r requirements-rag.txt")
@@ -530,7 +566,7 @@ def _ask(incident_id: str, inc: dict) -> None:
                  "assistant cannot change the incident, its severity or a review.", "info")
     if not status["llm_configured"]:
         st.caption("No GROQ_API_KEY on the API server: the assistant shows the most relevant evidence instead of "
-                   "a written answer.")
+                   "a written answer. Set it in the shell or in the project's .env file and restart the API.")
     if inc["status"] != "open":
         theme.empty("This incident is closed; ask about the incident that absorbed it.")
         return
@@ -543,36 +579,11 @@ def _ask(incident_id: str, inc: dict) -> None:
     if not st.button("Ask", key=f"ask-go-{incident_id}") or not question.strip():
         return
     with st.spinner("Retrieving evidence and checking the answer…"):
-        try:
-            _, result = client().post("/api/assistant/ask", {"incident_id": incident_id, "question": question})
-        except ApiError as exc:
-            theme.empty(f"The assistant could not answer: {exc.detail}")
-            return
-    label, color = STATUS_TEXT.get(result["status"], (result["status"], "#94A3B8"))
-    with st.container(border=True):
-        theme.html_block(theme.badge(label, color) + theme.badge(f"Model: {result['model']}", "#3B82F6")
-                         + theme.badge(f"Retrieval: {result['retrieval']['embeddings']} + evidence graph", "#94A3B8"))
-        st.markdown(result["answer"])
-        for claim in result["claims"]:
-            text, ccolor = CLAIM_LABELS.get(claim["kind"], (claim["kind"], "#94A3B8"))
-            theme.html_block(theme.badge(text, ccolor) + f"<span class='sx-tl-text'>{theme.esc(claim['text'])}</span> "
-                             + "".join(theme.chip(f"{c['label']} · {c['doc_id']}") for c in claim["citations"]))
-        for warning in result["warnings"]:
-            st.caption("⚠ " + warning)
-        if result["rejected_claims"]:
-            with st.expander(f"{len(result['rejected_claims'])} claim(s) withheld by the verifier"):
-                for r in result["rejected_claims"]:
-                    theme.html_block(f"<div class='sx-tl-text'>• {theme.esc(r['text'])}<br>"
-                                     f"<span class='sx-muted'>{theme.esc(r['reason'])}</span></div>")
-    with st.expander(f"Retrieved evidence ({len(result['sources'])} passages)"):
-        for src in result["sources"]:
-            how = " + ".join(src["via"])
-            path = (" · path: " + " → ".join(src["graph_path"])) if src["graph_path"] else ""
-            theme.html_block(f"<b>{src['label']}</b> {theme.badge(src['kind'], '#94A3B8')}"
-                             f"<span class='sx-muted'>via {theme.esc(how)}{theme.esc(path)}</span>"
-                             + (theme.badge("instruction-like text removed", "#EF4444") if src["screened"] else "")
-                             + f"<div class='sx-tl-text'>{theme.esc(src['text'])}</div>"
-                             + "".join(theme.chip(r) for r in src["refs"][:5]))
+        result, error = assistant.ask(question, incident_id)
+    if error:
+        theme.banner(error, "error")
+        return
+    assistant.render_result(result)
 
 
 TRIAGE_COLORS = {1: "#EF4444", 2: "#EAB308", 3: "#94A3B8"}
@@ -633,6 +644,16 @@ KIND_LABELS = {
     "hypothesis": ("Hypothesis to check", "#EAB308"),
     "analyst_conclusion": ("Analyst conclusion", "#22C55E"),
 }
+
+
+def _signal_count(incident_id: str, version: int) -> str:
+    """The Investigation Agent's anomaly signals for this version (model observations, not support)."""
+    try:
+        total = client().get(f"/api/incidents/{incident_id}/signals", version=version, limit=1).get("total", 0)
+    except ApiError:
+        return "not available"
+    return (f"{total:,} (model observations only: they map no technique and do not change the severity; "
+            "see Detection Agent → Behavioural signals)") if total else "none"
 
 
 def _investigation(incident_id: str, version: int) -> None:
@@ -706,20 +727,113 @@ def _investigation(incident_id: str, version: int) -> None:
     conf = inv["confidence"]
     theme.section("Confidence and uncertainty")
     theme.kv([("Link confidence (how firmly the alerts are linked, not whether it is an attack)", str(conf["incident_confidence"])),
-              ("Behavioural support", conf["behavioral_support"]),
+              ("LOF behavioural-finding support", conf["behavioral_support"]),
+              ("Isolation Forest anomaly signals", _signal_count(incident_id, version)),
               ("Uncertainty", "; ".join(conf["uncertainty"]) or "none recorded")])
     if inv["related_finding_ids"]:
         if st.button("Open behavioural findings", key="open-findings"):
             nav.go("findings")
 
 
-def render() -> None:
+# ------------------------------------------------------------------ incident-centric workspace
+STEPS = ["Detection", "Investigation", "Assessment", "Report", "Human Review", "Ask SentinelAI"]
+STEP_LABELS = {"Detection": "1 · Detection Agent", "Investigation": "2 · Investigation Agent",
+               "Assessment": "3 · Response Agent", "Report": "4 · Reporting Agent",
+               "Human Review": "5 · Human Review", "Ask SentinelAI": "Ask SentinelAI"}
+# Earlier single-level views, so links and saved selections still land on the right place.
+LEGACY_STEPS = {"Story": ("Investigation", "Story"), "Relationships": ("Investigation", "Relationships"),
+                "Reasoning": ("Investigation", "Reasoning"), "Correlated telemetry": ("Detection", "Correlated telemetry"),
+                "Behavioural signals (Isolation Forest)": ("Detection", "Behavioural signals (Isolation Forest)"),
+                "Alerts & evidence": ("Detection", "Alerts & evidence")}
+DETECTION_VIEWS = ["Alerts & evidence", "Behavioural signals (Isolation Forest)", "Correlated telemetry"]
+INVESTIGATION_VIEWS = ["Story", "Investigation", "Relationships", "Reasoning", "ATT&CK & Kill Chain", "Versions"]
+
+
+def _optional(path: str, **params):
+    """GET that never stops the page (for the workflow strip); None when unavailable."""
+    try:
+        return client().get(path, **params)
+    except ApiError:
+        return None
+
+
+def _agent_workflow(inc: dict, current: dict | None, incident_id: str) -> None:
+    """Detection → Investigation → Response → Reporting → Human review, from stored records only."""
+    techniques = inc["candidate_techniques"]
+    strong = sum(t["support"] == "strong" for t in techniques)
+    hosts = inc["entities"].get("ips", [])
+    contain = _optional(f"/api/incidents/{incident_id}/containment") or {}
+    actions = contain.get("items", [])
+    by_status = Counter(a["status"] for a in actions)
+    reports_all = (_optional("/api/reports") or {}).get("items", [])
+    mine = [r for r in reports_all if r["incident_id"] == incident_id]
+    generated = [r for r in mine if r["generated"]]
+    rs = current["review_summary"] if current else None
+    response_value = f"{current['severity']} · {current['policy_rule_id']}" if current else "No assessment"
+    response_note = (", ".join(f"{n} {s}" for s, n in by_status.items()) + " simulated action(s)") if actions \
+        else "no containment action recorded"
+    theme.agent_strip([
+        ("Detection Agent", f"{inc['alert_count']:,} alerts", f"{len(hosts)} host(s) / IP(s) in the evidence",
+         "#22D3EE"),
+        ("Investigation Agent", f"v{inc['version']} · link confidence {inc['confidence']}",
+         f"{len(techniques)} possible technique(s), {strong} strong · {len(inc['stage_hypotheses'])} stage(s)",
+         "#3B82F6"),
+        ("Response Agent", response_value, response_note,
+         theme.SEVERITY_COLORS.get(current["severity"] if current else None, "#475569")),
+        ("Reporting Agent", f"{len(generated)} report(s)" if generated else "No report yet",
+         f"latest {theme.fmt_ts(generated[-1]['generated_at'])}" if generated else
+         (f"{len(mine)} requested, not generated" if mine else "generate one in the Reporting Agent tab"), "#22C55E"),
+        ("Human Review", f"{rs['pending']} pending" if rs else "Nothing to review",
+         f"{rs['approved']} approved · {rs['rejected']} rejected" if rs else "no recommendation recorded", "#EAB308"),
+    ])
+
+
+def _detection_tab(inc: dict, incident_id: str, version: int) -> None:
+    st.caption("Detection Agent: the alerts grouped into this incident, down to their original flows, and the "
+               "detection evidence around them.")
+    view = tabs("inc-det", DETECTION_VIEWS)
+    if view == "Behavioural signals (Isolation Forest)":
+        _behavioral_signals(incident_id, version)
+    elif view == "Correlated telemetry":
+        _correlated_evidence(incident_id, version)
+    else:
+        _alerts_and_evidence(inc, incident_id, version)
+
+
+def _investigation_tab(inc: dict, incident_id: str, version: int, timeline: dict, graph: dict,
+                       version_history: dict) -> None:
+    st.caption("Investigation Agent: how the alerts were correlated, the timeline, the relationships between "
+               "hosts and the possible ATT&CK techniques and Kill Chain stages (hypotheses, not confirmations).")
+    view = tabs("inc-inv", INVESTIGATION_VIEWS)
+    if view == "Investigation":
+        _investigation(incident_id, version)
+    elif view == "Relationships":
+        _relationships(inc, graph)
+    elif view == "Reasoning":
+        _reasoning(inc, graph)
+    elif view == "ATT&CK & Kill Chain":
+        frameworks.render(incident_id=incident_id, embedded=True)
+    elif view == "Versions":
+        _version_progression(version_history)
+    else:
+        _story(inc, timeline)
+
+
+def _response_tab(inc: dict, current: dict | None, incident_id: str) -> None:
+    st.caption("Response Agent: severity assessment and its reasons, the recommendations, and the containment "
+               "actions it took on the SIMULATED enforcement layer (targets, status, approval and undo).")
+    _assessment(inc, current, incident_id)
+    theme.section("Containment actions for this incident (simulated)")
+    containment.render(incident_id=incident_id, embedded=True)
+
+
+def render(embedded: bool = False) -> None:
     sys_info = system()
-    theme.header("Incident Investigation",
-                 "One incident at a time: what happened, when, which hosts, why the alerts are linked, "
-                 "and what to check next.")
-    theme.demo_banner(sys_info)
-    st.caption("Workflow: select an alert in Activity & Detection → follow it here → open Assessment → Generate & view report.")
+    if not embedded:
+        theme.header("Incident Investigation",
+                     "One incident at a time: what happened, when, which hosts, why the alerts are linked, "
+                     "and what to check next.")
+        theme.demo_banner(sys_info)
 
     incidents = fetch("/api/incidents")["items"]
     if not incidents:
@@ -743,7 +857,13 @@ def render() -> None:
         theme.banner(f"You are viewing version {version}. The latest version is {inc['latest_version']}; "
                      "severity and recommendations below belong to the latest version.", "info")
 
+    _agent_workflow(inc, current, incident_id)
     with st.container(border=True):
+        hosts = inc["entities"].get("ips", [])
+        # Most alerted hosts first (graph nodes carry alert counts); then the rest of the evidence IPs.
+        ranked = [n["id"] for n in sorted((n for n in graph.get("nodes", []) if n.get("alerts")),
+                                          key=lambda n: -n["alerts"])]
+        hosts = list(dict.fromkeys([h for h in ranked if h in hosts] + hosts))
         theme.html_block(
             f"<span style='font-size:1.2rem;font-weight:650'>{theme.esc(inc['incident_id'])}</span> "
             f"<span class='sx-muted'>version {inc['version']} · {theme.esc(inc['status'])} · "
@@ -754,32 +874,32 @@ def render() -> None:
                 max((f["support"] for f in inc["candidate_techniques"] + inc["stage_hypotheses"]),
                     key=lambda s: SUPPORT_RANK.get(s, 0), default=None)))
             + theme.badge(f"{inc['alert_count']:,} alerts", "#3B82F6")
-            + theme.badge("Possible incident, not confirmed", "#EAB308"))
+            + theme.badge("Possible incident, not confirmed", "#EAB308")
+            + "<div class='sx-muted' style='margin-top:.3rem'>Affected hosts / IPs: "
+            + ("".join(theme.chip(h) for h in hosts[:12]) or "not recorded")
+            + (f" … and {len(hosts) - 12} more" if len(hosts) > 12 else "") + "</div>")
         st.write("")
         _five_questions(inc, current, timeline, graph)
 
-    _version_progression(version_history)
-
     st.button("Ask SentinelAI about this incident", key=f"open-ask-{incident_id}",
               on_click=_select_incident_view, args=("Ask SentinelAI",))
-    tabs = ["Story", "Relationships", "Reasoning", "Investigation", "Correlated telemetry", "Behavioral signals",
-            "Alerts & evidence", "Assessment", "Ask SentinelAI"]
-    step = st.radio("View", tabs, horizontal=True, key="inc-step", label_visibility="collapsed")
-    if step == "Story":
-        _story(inc, timeline)
-    elif step == "Relationships":
-        _relationships(inc, graph)
-    elif step == "Reasoning":
-        _reasoning(inc, graph)
-    elif step == "Correlated telemetry":
-        _correlated_evidence(incident_id, version)
-    elif step == "Behavioral signals":
-        _behavioral_signals(incident_id, version)
-    elif step == "Alerts & evidence":
-        _alerts_and_evidence(inc, incident_id, version)
+    legacy = LEGACY_STEPS.get(st.session_state.get("inc-step"))
+    if legacy:                                  # e.g. "Story" from an older link: open its agent tab
+        st.session_state["inc-step"] = legacy[0]
+        st.session_state["inc-det" if legacy[0] == "Detection" else "inc-inv"] = legacy[1]
+    step = tabs("inc-step", STEPS, format_func=STEP_LABELS.get)
+    if step == "Detection":
+        _detection_tab(inc, incident_id, version)
     elif step == "Investigation":
-        _investigation(incident_id, version)
+        _investigation_tab(inc, incident_id, version, timeline, graph, version_history)
+    elif step == "Report":
+        st.caption("Reporting Agent: the Markdown report of this incident's current assessment.")
+        reports.render(incident_id=incident_id, embedded=True)
+    elif step == "Human Review":
+        st.caption("Human review: approve or reject each recommendation; decisions are recorded with your name and "
+                   "comment, and nothing is executed.")
+        reviews.render(incident_id=incident_id, embedded=True)
     elif step == "Ask SentinelAI":
         _ask(incident_id, inc)
     else:
-        _assessment(inc, current, incident_id)
+        _response_tab(inc, current, incident_id)

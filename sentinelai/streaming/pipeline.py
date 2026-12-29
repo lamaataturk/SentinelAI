@@ -54,7 +54,9 @@ class LivePipeline:
             "max_replay_lag_s": round(self.max_replay_lag_s, 3),
             "dispatcher": dict(self.dispatcher.counts), "dispatcher_errors": len(self.dispatcher.errors),
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-            "note": "Replay of recorded AIT Netflow records as a live stream (not live packet capture).",
+            "source_kind": getattr(self.replayer, "kind", "replay"),
+            "note": getattr(self.replayer, "note",
+                            "Replay of recorded AIT Netflow records as a live stream (not live packet capture)."),
         }
 
     def _publish(self, state: str) -> None:
@@ -67,6 +69,11 @@ class LivePipeline:
         last_status = time.monotonic()
         try:
             for batch in self.replayer.batches():
+                if not batch:                    # live capture: nothing finished yet, keep the status fresh
+                    if time.monotonic() - last_status >= self.status_every_s:
+                        self._publish("running")
+                        last_status = time.monotonic()
+                    continue
                 t = time.perf_counter()
                 ingest = [e.emitted_wall for e in batch]
                 result = self.detector.process([e.flow for e in batch], ingest, [e.scheduled_wall for e in batch])

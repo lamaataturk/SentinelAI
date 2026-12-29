@@ -23,6 +23,9 @@ from functools import cached_property
 from pathlib import Path
 from uuid import uuid4
 
+import logging
+import threading
+
 import pandas as pd
 
 from sentinelai.contracts.messages import KILL_CHAIN_STAGES, SCHEMA_VERSION, SEVERITIES
@@ -38,6 +41,9 @@ from sentinelai.reporting.reporting_agent import ReportingAgent
 from sentinelai.reporting.traceability import EvidenceValidator
 from sentinelai.investigation.anomaly import AnomalySignalStore
 from sentinelai.telemetry.store import EvidenceStore
+
+log = logging.getLogger(__name__)
+_ASSISTANT_BUILD_LOCK = threading.Lock()
 
 FRAMEWORKS_DIR = ROOT / "sentinelai" / "frameworks"
 REPORT_ID_RE = re.compile(r"^repreq-[A-Za-z0-9_-]{1,120}$")
@@ -130,6 +136,9 @@ class PlatformService:
     # ------------------------------------------------------------ helpers
     @cached_property
     def flow_ids(self) -> set[str] | None:
+        if self.settings.mode == "lab":                  # the lab stores its synthetic flows itself
+            from sentinelai.lab.runner import lab_flow_ids
+            return lab_flow_ids(self.settings.db_path)
         return load_flow_ids(self.settings.flows_csv)
 
     @cached_property
@@ -157,7 +166,7 @@ class PlatformService:
         source = all_meta(self.settings.db_path).get("data_source")
         if source:
             return source
-        return "agents" if self.settings.mode == "live" else "uninitialised"
+        return {"live": "agents", "lab": "lab_synthetic"}.get(self.settings.mode, "uninitialised")
 
     def _incident_groups(self) -> dict[str, list[dict]]:
         groups: dict[str, list[dict]] = {}
@@ -215,10 +224,26 @@ class PlatformService:
         Optional dependencies (requirements-rag.txt); without them the endpoint reports why.
         The vector index lives under data/platform/assistant_index, never inside a run folder.
         """
-        key = message_count(self.settings.db_path)
+        # Reviews live in their own table, so a decision must rebuild the index too.
+        key = (message_count(self.settings.db_path), len(self.reviews.history()))
         cached = getattr(self, "_assistant_cache", None)
         if cached is not None and cached[0] == key:
             return cached[1]
+        with _ASSISTANT_BUILD_LOCK:              # one build at a time (start-up warm-up and requests)
+            cached = getattr(self, "_assistant_cache", None)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            return self._build_assistant(key)
+
+    def warm_assistant(self) -> None:
+        """Build the assistant's evidence index ahead of the first question (called at API start-up)."""
+        try:
+            self._assistant()
+            log.info("assistant evidence index ready")
+        except Exception as exc:  # noqa: BLE001 - the first question reports the reason
+            log.warning("assistant index not built at start-up: %s", exc)
+
+    def _build_assistant(self, key):
         try:
             from sentinelai.assistant import build_assistant
         except ImportError as exc:
@@ -228,8 +253,25 @@ class PlatformService:
         base = Path(os.environ.get("SENTINELAI_ASSISTANT_INDEX") or ROOT / "data" / "platform" / "assistant_index")
         index_dir = base / db_tag
         findings, _ = self._findings_state
-        assistant = build_assistant(self.memory.read(), findings=findings, index_dir=index_dir,
-                                    trace_path=index_dir / "trace.jsonl")
+        try:
+            reports = []
+            for request in self.memory.read("ReportRequest"):
+                try:
+                    entry = self.get_report(request["message_id"])
+                except Exception:  # noqa: BLE001 - a broken report entry must not block the assistant
+                    continue
+                entry.pop("content", None)
+                reports.append(entry)
+            assistant = build_assistant(self.memory.read(), findings=findings, index_dir=index_dir,
+                                        trace_path=index_dir / "trace.jsonl", include_project=True,
+                                        reviews=self.reviews.history(), reports=reports,
+                                        signal_summary=self.anomaly_signals.summary())
+        except ImportError as exc:
+            raise AssistantUnavailable(f"Install the assistant's dependencies (pip install -r requirements-rag.txt): {exc}")
+        except Exception as exc:  # noqa: BLE001 - reported to the analyst instead of a bare 500
+            log.exception("assistant index build failed")
+            raise AssistantUnavailable(f"The evidence index could not be built ({type(exc).__name__}: "
+                                       f"{str(exc)[:200]}). Nothing was answered.") from exc
         self._assistant_cache = (key, assistant)
         return assistant
 
@@ -241,7 +283,8 @@ class PlatformService:
         except ImportError:
             installed = False
         import os
-        return {"installed": installed, "llm_configured": bool(os.environ.get("GROQ_API_KEY")),
+        return {"installed": installed, "llm_configured": bool(os.environ.get("GROQ_API_KEY", "").strip()),
+                "mode": self.settings.mode, "data_source": self.data_source,
                 "model": os.environ.get("SENTINELAI_ASSISTANT_MODEL", "openai/gpt-oss-120b"),
                 "langsmith": os.environ.get("SENTINELAI_LANGSMITH") == "1" and bool(os.environ.get("LANGSMITH_API_KEY")),
                 "index_built": getattr(self, "_assistant_cache", None) is not None,
@@ -249,11 +292,23 @@ class PlatformService:
                 "note": "Answers are advisory, cite stored evidence and are checked in code; the assistant "
                         "cannot change incidents, severities or reviews."}
 
-    def ask_assistant(self, incident_id: str, question: str) -> dict:
-        incident, _ = self._incident(incident_id)          # 404 for an unknown incident
-        if incident["status"] != "open":
-            raise Conflict(f"incident {incident_id} is closed; ask about the incident that absorbed it")
-        return self._assistant().ask(question, incident_id)
+    def ask_assistant(self, incident_id: str | None, question: str) -> dict:
+        """incident_id None: a general question (project documents, ATT&CK / playbook knowledge and
+        every open incident of THIS database; the other mode's database is never read)."""
+        if incident_id is not None:
+            incident, _ = self._incident(incident_id)      # 404 for an unknown incident
+            if incident["status"] != "open":
+                raise Conflict(f"incident {incident_id} is closed; ask about the incident that absorbed it")
+        assistant = self._assistant()
+        try:
+            result = assistant.ask(question, incident_id)
+        except Exception as exc:  # noqa: BLE001 - retrieval failure: say so, never answer without evidence
+            log.exception("assistant retrieval failed")
+            raise AssistantUnavailable(f"Evidence retrieval failed ({type(exc).__name__}: {str(exc)[:200]}). "
+                                       "Nothing was answered.") from exc
+        result["mode"] = self.settings.mode
+        result["data_source"] = self.data_source
+        return result
 
     # ------------------------------------------------------------ audit
     def audit_chain(self) -> dict:
@@ -273,6 +328,9 @@ class PlatformService:
             warnings.append("Live mode is pointed at a database that contains demo fixtures.")
         if flows is None:
             warnings.append("No flow file configured: flow: references are not checked.")
+        if self.settings.mode == "lab":
+            warnings.append("Attack Simulation Lab: every record in this database is SYNTHETIC (generated in "
+                            "the dashboard), not captured traffic.")
         return {
             "mode": self.settings.mode,
             "data_source": source,
@@ -607,6 +665,11 @@ class PlatformService:
                 "severity": assessment["severity"] if assessment else None,
                 "policy_rule_id": assessment["policy_rule_id"] if assessment else None,
                 "new_observations": new_observations,
+                # what the version says, so consecutive versions can be compared
+                "techniques": {t["technique_id"]: t["support"] for t in version["candidate_techniques"]},
+                "stages": {st["stage"]: st["support"] for st in version["stage_hypotheses"]},
+                "ip_count": len(version["entities"].get("ips", [])),
+                "start_time": version["start_time"], "end_time": version["end_time"],
             })
             prior_refs = current_refs
         return {"incident_id": incident_id, "items": items}
@@ -843,9 +906,10 @@ class PlatformService:
 
     def incident_alerts(self, incident_id: str, version: int | None = None, *, limit: int | None = None,
                         offset: int = 0, sort: str = "time", detector: str | None = None,
-                        kind: str | None = None) -> dict:
+                        kind: str | None = None, alert_id: str | None = None) -> dict:
         """All alerts by default; limit/offset page them, sort="score" puts the highest RF
-        score first, detector/kind filter. Counts per detector and per type are always given."""
+        score first, detector/kind filter. Counts per detector and per type are always given.
+        With alert_id, `contains_alert` says whether that alert belongs to this version."""
         incident, _ = self._incident(incident_id, version)
         alerts = self._stored_alerts(incident)
         detectors = Counter(a["detector"] for a in alerts)
@@ -861,7 +925,8 @@ class PlatformService:
         items = [{**a, "kind": alert_kind(a)} for a in page] if limit is not None else page
         return {"incident_id": incident_id, "version": incident["version"], "items": items, "total": total,
                 "offset": offset, "limit": limit, "detector_counts": dict(detectors),
-                "kind_counts": dict(kinds.most_common())}
+                "kind_counts": dict(kinds.most_common()),
+                "contains_alert": None if alert_id is None else alert_id in set(incident["alert_ids"])}
 
     def incident_timeline(self, incident_id: str, version: int | None = None,
                           max_events: int | None = None) -> dict:
@@ -1170,7 +1235,26 @@ class PlatformService:
         entry = self._report_entry(request, groups, assessments)
         path = self._report_path(request_id)
         entry["content"] = path.read_text(encoding="utf-8") if path.is_file() else None
+        entry["has_evidence_export"] = path.with_name(f"{request_id}.evidence.csv").is_file()
+        # A report is a snapshot: say so when an analyst acted on the incident after it was written.
+        later = self._analyst_actions_after(request["incident_id"], entry["generated_at"]) \
+            if entry["generated_at"] else []
+        entry["newer_analyst_actions"] = later
+        entry["is_stale"] = bool(later)
         return entry
+
+    def _analyst_actions_after(self, incident_id: str, since: str) -> list[dict]:
+        """Analyst undo/approve decisions and recommendation reviews on this incident newer than
+        `since` (ISO UTC). Reports are written once; these are what they cannot show yet."""
+        actions = [{"kind": "containment", "id": m["message_id"], "at": m["created_at"],
+                    "analyst": m.get("analyst"), "what": f"{m['operation']} {m.get('action_id', '')}".strip()}
+                   for m in self.memory.read("ContainmentAction")
+                   if m["incident_id"] == incident_id and m.get("producer") == "analyst"]
+        actions += [{"kind": "review", "id": r["review_id"], "at": r["reviewed_at"], "analyst": r.get("analyst"),
+                     "what": f"{r['decision']} {r['recommendation_ref']}"}
+                    for r in self.reviews.history(incident_id=incident_id)]
+        cutoff = since.replace("+00:00", "Z")
+        return sorted((a for a in actions if (a["at"] or "") > cutoff), key=lambda a: a["at"])
 
     def report_evidence_file(self, request_id: str) -> Path:
         """The report's complete evidence export (<request_id>.evidence.csv, large incidents only)."""

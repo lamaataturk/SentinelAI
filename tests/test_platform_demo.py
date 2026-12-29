@@ -95,7 +95,9 @@ def test_cli_refuses_the_live_database_path():
 def test_demo_and_live_use_different_files():
     demo, live = Settings.for_mode("demo"), Settings.for_mode("live")
     assert demo.db_path != live.db_path and demo.reports_dir != live.reports_dir
-    assert live.flows_csv is None
+    # Live never uses the demo fixture flows: only the replayed network's own feature file (if present).
+    assert live.flows_csv != demo.flows_csv
+    assert live.flows_csv is None or live.flows_csv.name.startswith("features_")
 
 
 def test_settings_from_environment(monkeypatch, tmp_path):

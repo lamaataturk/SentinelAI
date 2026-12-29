@@ -247,6 +247,24 @@ class AnomalySignalStore:
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
+    def summary(self) -> dict[tuple[str, int], dict]:
+        """Per (incident, version): how many anomaly signals, their score range and threshold, the
+        model, and how many match an alert directly. Aggregates only (read-only, one query)."""
+        conn = connect_readonly(self.db_path)
+        if conn is None:
+            return {}
+        with closing(conn):
+            if not self._ready(conn):
+                return {}
+            rows = conn.execute("""SELECT incident_id, incident_version, COUNT(*), MIN(anomaly_score),
+                    MAX(anomaly_score), MIN(threshold), MAX(threshold), MIN(model_id),
+                    SUM(CASE WHEN matched_alert_id IS NOT NULL AND matched_alert_id != '' THEN 1 ELSE 0 END),
+                    MIN(observed_at), MAX(observed_at)
+                FROM investigation_signals GROUP BY incident_id, incident_version""").fetchall()
+        return {(r[0], r[1]): {"signals": r[2], "min_score": r[3], "max_score": r[4], "threshold": r[5],
+                               "max_threshold": r[6], "model_id": r[7], "matched_alerts": r[8] or 0,
+                               "first": r[9], "last": r[10]} for r in rows}
+
     def findings_for_incident(self, incident_id: str, version: int, *, window_minutes: int = 15,
                               sustained_min: int = 5) -> dict:
         """All signals of one incident version grouped into behavioural findings (group_signals).
@@ -337,7 +355,7 @@ class AnomalyInvestigationAgent:
             if update["network"] != network:
                 continue
             previous = latest.get(update["incident_id"])
-            if previous is None or update["version"] > previous["version"]:
+            if previous is None or update["version"] > previous:
                 latest[update["incident_id"]] = update["version"]
         latest_versions = latest
         db_path = str(memory.db_path)

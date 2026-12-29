@@ -23,6 +23,9 @@ It never executes a recommendation.
 from __future__ import annotations
 
 import logging
+import os
+import threading
+from pathlib import Path as Path_
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Path, Query, Request
@@ -32,7 +35,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from sentinelai.contracts.messages import DETECTORS, IDS_SOURCES
-from sentinelai.platform.config import Settings
+from sentinelai.platform.config import Settings, load_env_file
 from sentinelai.platform.reviews import DECISIONS, MAX_ANALYST_LENGTH, MAX_COMMENT_LENGTH, ReviewError
 from sentinelai.platform.service import AssistantUnavailable, Conflict, NotFound, PlatformService
 from sentinelai.platform.review_escalation import ReviewError as EvidenceReviewError
@@ -112,8 +115,14 @@ class ContainmentDecisionIn(BaseModel):
     comment: str = Field(default="", max_length=MAX_COMMENT_LENGTH)
 
 
+class LabRunIn(BaseModel):
+    scenario: Literal["normal", "port_scan", "dns"]
+
+
 class AskIn(BaseModel):
-    incident_id: str = Field(pattern=INCIDENT_ID)
+    incident_id: str | None = Field(default=None, pattern=INCIDENT_ID,
+                                    description="Incident in scope; omit for a general question about the "
+                                                "project, the knowledge base and every open incident")
     question: str = Field(min_length=1, max_length=500)
 
 
@@ -191,8 +200,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/assistant/ask", tags=["assistant"])
     def assistant_ask(body: AskIn):
-        """Retrieval-augmented answer about one incident: cited, verified in code, advisory only.
-        Reads the database; writes nothing to it."""
+        """Retrieval-augmented answer about one incident (or a general question when incident_id
+        is omitted): cited, verified in code, advisory only. Reads the database; writes nothing to it."""
         return service.ask_assistant(body.incident_id, body.question)
 
     @app.get("/api/audit", tags=["system"])
@@ -274,9 +283,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         limit: int | None = Query(None, ge=1, le=5000), offset: int = Query(0, ge=0),
                         sort: Literal["time", "score"] = "time",
                         detector: Literal[tuple(sorted(DETECTORS))] | None = None,
-                        kind: str | None = Query(None, max_length=200)):
+                        kind: str | None = Query(None, max_length=200),
+                        alert_id: str | None = Query(None, pattern=ALERT_ID)):
         return service.incident_alerts(incident_id, version, limit=limit, offset=offset, sort=sort,
-                                       detector=detector, kind=kind)
+                                       detector=detector, kind=kind, alert_id=alert_id)
 
     @app.get("/api/incidents/{incident_id}/timeline", tags=["incidents"])
     def incident_timeline(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1),
@@ -395,6 +405,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def flow(flow_id: str = Path(pattern=r"^[A-Za-z0-9_.:-]{1,200}$")):
         found = service.insights.flow(flow_id)
         if found is None:
+            if service.settings.flows_csv is None:
+                raise HTTPException(404, f"no feature file is configured, so flow {flow_id} cannot be shown "
+                                         "(set SENTINELAI_FLOWS_CSV)")
             raise HTTPException(404, f"flow {flow_id} is not in the configured feature file")
         return found
 
@@ -477,20 +490,110 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def decisions():
         return {"decisions": list(DECISIONS)}
 
+    # --------------------------------------------------------- Demo Mode reset (demo mode only)
+    demo_lock = threading.Lock()
+
+    @app.post("/api/demo/reset", tags=["demo"])
+    def demo_reset():
+        """Rebuild the DEMO database from the fixtures (the state the presentation starts from).
+        Refused on any other mode; init_demo itself refuses a database that is not marked as fixtures."""
+        if settings.mode != "demo":
+            raise HTTPException(404, "the demo reset is only available on the demo-mode API")
+        import importlib.util
+        script = Path_(__file__).resolve().parents[2] / "scripts" / "init_demo.py"
+        spec = importlib.util.spec_from_file_location("sentinelai_init_demo", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with demo_lock:
+            try:
+                result = module.initialise(Path_(settings.db_path), Path_(settings.reports_dir), reset=True,
+                                           log=lambda *_: None, extras=True)
+            except module.InitError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            # every cache of the old demo state is dropped (counts can be equal before and after)
+            for key in list(service.__dict__):
+                if key.endswith("_cache") or key in ("flow_ids", "_findings_state", "knowledge"):
+                    service.__dict__.pop(key, None)
+            service.operations._timing_cache = None
+            service.insights._flows.clear() if hasattr(service.insights, "_flows") else None
+        return {"reset": True, **result}
+
+    # --------------------------------------------------------- Attack Simulation Lab (lab mode only)
+    lab_state: dict = {"runner": None, "error": None}
+    lab_lock = threading.Lock()
+
+    def _lab_runner():
+        if settings.mode != "lab":
+            raise HTTPException(404, "the Attack Simulation Lab is only available on the lab-mode API")
+        with lab_lock:
+            if lab_state["runner"] is None:
+                from sentinelai.lab.runner import LabRunner
+                model = os.environ.get("SENTINELAI_LAB_MODEL") or str(
+                    Path_(__file__).resolve().parents[2] / "outputs" / "malak_random_forest.joblib")
+                if not Path_(model).is_file():
+                    raise HTTPException(503, f"no trained model bundle at {model}")
+                lab_state["runner"] = LabRunner(settings, model)
+        return lab_state["runner"]
+
+    if settings.mode == "lab":
+        from sentinelai.lab.runner import ensure_lab_tables
+        from sentinelai.platform.metadata import set_meta
+        from sentinelai.platform.shared_memory import SharedMemory
+        Path_(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
+        SharedMemory(str(settings.db_path)).initialize()       # pages work before the first run
+        ensure_lab_tables(settings.db_path)
+        set_meta(settings.db_path, "data_source", "lab_synthetic")
+
+    @app.get("/api/lab/scenarios", tags=["lab"])
+    def lab_scenarios():
+        from sentinelai.lab.generator import SCENARIOS, SOURCE_LABEL
+        return {"available": settings.mode == "lab", "source": SOURCE_LABEL,
+                "items": [{"scenario": k, **v} for k, v in SCENARIOS.items()]}
+
+    @app.get("/api/lab/runs", tags=["lab"])
+    def lab_runs(limit: int = Query(20, ge=1, le=200)):
+        from sentinelai.lab.runner import list_runs
+        if settings.mode != "lab":
+            raise HTTPException(404, "the Attack Simulation Lab is only available on the lab-mode API")
+        return {"items": list_runs(settings.db_path, limit=limit)}
+
+    @app.get("/api/lab/runs/{run_id}/flows", tags=["lab"])
+    def lab_run_flows(run_id: str = Path(pattern=r"^labrun-\d{1,6}$"), limit: int = Query(12, ge=1, le=200)):
+        from sentinelai.lab.runner import run_flows
+        if settings.mode != "lab":
+            raise HTTPException(404, "the Attack Simulation Lab is only available on the lab-mode API")
+        return run_flows(settings.db_path, run_id, limit=limit)
+
+    @app.post("/api/lab/runs", status_code=201, tags=["lab"])
+    def lab_run(body: LabRunIn):
+        runner = _lab_runner()
+        try:
+            run = runner.run(body.scenario)
+        except RuntimeError as exc:
+            raise HTTPException(500, str(exc)) from exc
+        service.__dict__.pop("flow_ids", None)          # the new synthetic flows can now be referenced
+        return run
+
     return app
 
 
 def main():
     import uvicorn
 
+    load_env_file()                      # GROQ_API_KEY etc. from the project's .env (shell wins)
     settings = Settings.from_env()
     if settings.api_host not in ("127.0.0.1", "localhost", "::1"):
         log.warning("API is bound to %s; this prototype has no authentication", settings.api_host)
-    uvicorn.run(create_app(settings), host=settings.api_host, port=settings.api_port)
+    app = create_app(settings)
+    if os.environ.get("SENTINELAI_ASSISTANT_WARMUP", "1") != "0":
+        # Build the assistant's index in the background so the first question does not wait for it.
+        threading.Thread(target=app.state.service.warm_assistant, name="assistant-warmup", daemon=True).start()
+    uvicorn.run(app, host=settings.api_host, port=settings.api_port)
 
 
 def __getattr__(name):  # `uvicorn sentinelai.platform.api:app` builds the app on first use
     if name == "app":
+        load_env_file()
         return create_app()
     raise AttributeError(name)
 

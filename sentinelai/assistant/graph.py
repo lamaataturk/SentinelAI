@@ -30,6 +30,9 @@ STAGE_WORDS = {
 # Words that ask to go beyond the incident itself (one more hop through shared hosts).
 OTHER_INCIDENT_WORDS = ("other incident", "related incident", "same host", "elsewhere", "also involved",
                         "other incidents", "shared host", "share a host", "connected incident")
+# Words that ask how the incident developed (its earlier versions in shared memory).
+HISTORY_WORDS = ("history", "version", "earlier", "previous", "before", "changed", "change over", "evolve", "developed",
+                 "over time", "at first")
 
 
 def _inc(incident_id: str) -> str:
@@ -101,7 +104,7 @@ def _walk(g: nx.MultiDiGraph, seeds: list[str], max_hops: int, blocked=lambda no
     return found
 
 
-KIND_PRIOR = {"incident": 0.30, "assessment": 0.25, "alert_group": 0.10, "technique": 0.05,
+KIND_PRIOR = {"history": 0.05, "incident": 0.30, "assessment": 0.25, "alert_group": 0.10, "technique": 0.05,
               "playbook": 0.05, "stage": 0.05, "workflow": 0.0}
 
 
@@ -115,7 +118,8 @@ def graph_retrieve(g: nx.MultiDiGraph, question: str, incident_id: str | None, k
     * from the incident in scope: its own documents (1 hop) and the knowledge about the
       techniques it suggests (2 hops): 1 / (1 + hops) + a prior favouring overviews;
     * when the question asks about other incidents: incident -> shared host -> other
-      incident -> its overview (3 hops), scored 1.6 so they are not crowded out.
+      incident -> its overview (3 hops), scored 1.6 so they are not crowded out;
+    * when the question asks how the incident developed: its version history, scored 1.7.
     Returns (doc_id, score, path); the path shows why a document was retrieved.
     """
     ents = question_entities(question)
@@ -143,6 +147,9 @@ def graph_retrieve(g: nx.MultiDiGraph, question: str, incident_id: str | None, k
         for doc, (h, path) in own.items():
             if in_scope(doc):
                 offer(doc, 1.0 / (1 + h) + KIND_PRIOR.get(g.nodes[doc].get("kind"), 0), path)
+        history = f"history:{incident_id}"
+        if history in g and any(w in question.lower() for w in HISTORY_WORDS):
+            offer(history, 1.7, [scope, history])
         if ents["other_incidents"]:
             for host in (n for n in g.successors(scope) if g.nodes[n].get("type") == "host"):
                 for other in g.successors(host):

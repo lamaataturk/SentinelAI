@@ -1,8 +1,11 @@
 """Dashboard pages for the live features (Live Feed, Containment, Adaptive Rules, Timing),
 rendered with Streamlit's AppTest against a running API on a temporary demo database."""
+import json
 import socket
+import sqlite3
 import threading
 import time
+from contextlib import closing
 
 import pytest
 import requests
@@ -11,6 +14,8 @@ from streamlit.testing.v1 import AppTest
 
 from sentinelai.detection.adaptive import ThresholdStore
 from sentinelai.platform.api import create_app
+from sentinelai.platform.metadata import set_meta
+from sentinelai.response.lab_firewall import SCHEMA
 
 
 def _free_port():
@@ -47,11 +52,11 @@ def _page_script(page: str, url: str):
 
     from sentinelai.dashboard import theme
     from sentinelai.dashboard.client import ApiClient
-    from sentinelai.dashboard.views import containment, live, rules, timing
+    from sentinelai.dashboard.views import containment, live, overview, rules, timing
 
     theme.apply()
     st.session_state["api_client"] = ApiClient(url)
-    {"live": live, "containment": containment, "rules": rules, "timing": timing}[page].render()
+    {"live": live, "containment": containment, "rules": rules, "timing": timing, "overview": overview}[page].render()
 
 
 def _page(page, url) -> AppTest:
@@ -77,20 +82,67 @@ def test_live_pages_render(live_api, page, expected):
         assert snippet in text, f"{page}: {snippet!r} missing"
 
 
+def test_live_feed_does_not_call_a_real_capture_a_replay(live_api, demo_settings):
+    status = {"state": "running", "network": "lab", "speed": 1.0, "source_kind": "capture", "flows_total": 31,
+              "flows_processed": 31, "alerts_written": 21, "threshold_changes": 0, "replay_clock": None,
+              "first_event": None, "last_event": None, "flows_per_s": 2.0, "max_replay_lag_s": 0.4,
+              "dispatcher_errors": 0, "updated_at": "2026-12-25T13:00:00Z", "note": "Real packets from interface x."}
+    set_meta(demo_settings.db_path, "live_status", json.dumps(status))
+    text = _text(_page("live", live_api))
+    assert "Capture running" in text and "**31** flows captured" in text
+    assert "Real packets from interface x." in text and "not packet capture" not in text
+    assert "Longest wait for a flow" in text and "replayed" not in text
+
+
 def test_live_feed_lists_the_newest_alerts(live_api):
     at = _page("live", live_api)
     table = at.dataframe[0].value
     assert table["alert_id"].iloc[0] == "alert-0011" and len(table) == 11
 
 
-def test_undo_button_reverts_on_the_simulated_layer(live_api):
+def test_overview_says_when_the_real_firewall_was_changed(live_api, demo_settings):
+    text = _text(_page("overview", live_api))
+    assert "no real firewall, host or network is changed" in text
+    with closing(sqlite3.connect(demo_settings.db_path)) as conn, conn:
+        conn.execute(SCHEMA)
+        conn.execute("INSERT INTO lab_firewall (ip, event, detail, at) VALUES (?, ?, ?, ?)",
+                     ("192.168.1.4", "blocked", "test", "2026-12-29T12:33:57.000Z"))
+    text = _text(_page("overview", live_api))
+    assert "copied to the capture laptop's own firewall" in text.replace("&#x27;", "'")
+    assert "no real firewall, host or network is changed" not in text
+
+
+def test_activity_tab_opens_before_the_first_alert():
+    def script():
+        from sentinelai.dashboard.views import alerts
+        alerts._activity({"alert_activity": {"items": []}},
+                         {"score_histogram": [], "top_sources": [], "top_targets": []})
+    at = AppTest.from_function(script, default_timeout=30).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert _text(at).count("No alerts yet.") == 2
+
+
+def test_undo_without_an_analyst_name_is_refused(live_api):
     at = _page("containment", live_api)
     undo = next(b for b in at.button if b.label == "Undo" and "ct-undo-" in b.key)
     action_id = undo.key.replace("ct-undo-", "")
     undo.click().run()
     assert not at.exception
     items = requests.get(f"{live_api}/api/containment", timeout=5).json()["items"]
-    assert next(i for i in items if i["action_id"] == action_id)["status"] == "undone"
+    assert next(i for i in items if i["action_id"] == action_id)["status"] != "undone"
+
+
+def test_undo_button_reverts_on_the_simulated_layer(live_api):
+    at = _page("containment", live_api)
+    at.text_input(key="ct-analyst").input("test analyst").run()
+    undo = next(b for b in at.button if b.label == "Undo" and "ct-undo-" in b.key)
+    action_id = undo.key.replace("ct-undo-", "")
+    undo.click().run()
+    assert not at.exception
+    items = requests.get(f"{live_api}/api/containment", timeout=5).json()["items"]
+    state = next(i for i in items if i["action_id"] == action_id)
+    assert state["status"] == "undone"
+    assert state["history"][-1]["analyst"] == "test analyst"
 
 
 def test_reset_button_restores_the_tuned_thresholds(live_api):
@@ -108,3 +160,24 @@ def test_review_form_explains_fixture_incidents_cannot_be_re_rated(live_api):
     assert not at.exception
     text = _text(at)
     assert "Raise the severity with reviewed evidence" in text and "cannot be re-investigated" in text
+
+
+def test_evaluation_shows_fusion_training_results_and_roc():
+    def script():
+        from sentinelai.dashboard.views.alerts import _fusion_and_curves
+
+        scores = {"precision": 0.5, "recall": 0.5, "f1": 0.5, "f2": 0.5, "f1_weighted": 0.5, "false_positive_rate": 0.1,
+                  "tp": 1, "fp": 1, "fn": 1, "tn": 9}
+        _fusion_and_curves({
+            "train_validation_test": [{"model": "deployed", "split": "test (unseen)", "network": "ALL TEST", **scores}],
+            "roc_points": [{"model": "Random Forest", "scope": "ALL TEST", "fpr": x, "tpr": x} for x in (0.0, 1.0)],
+            "auc": [{"model": "Random Forest", "scope": "ALL TEST", "roc_auc": 0.9786}],
+            "fusion_selection": [{"method": "OR", "russellmitchell": 0.3, "shaw": 0.6, "santos": 0.4, "mean_f1": 0.4,
+                                  "mean_precision": 0.4, "mean_recall": 0.6}],
+            "fusion_test": [{"method": "OR", "network": "ALL TEST", **scores}]})
+        _fusion_and_curves({})                      # nothing evaluated yet: nothing shown, no error
+
+    at = AppTest.from_function(script, default_timeout=30)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert len(at.dataframe) == 3 and "area under the curve 0.979" in _text(at)

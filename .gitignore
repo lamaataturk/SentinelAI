@@ -18,3 +18,9 @@ data/platform/
 # M-1 to M-6 detection: run outputs and trained models, never committed
 outputs/
 artifacts/
+
+# API keys for the assistant (GROQ_API_KEY): never committed
+.env
+
+# Local backups made during the dashboard audit: never committed
+_audit_backup_*/

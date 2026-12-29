@@ -1,0 +1,141 @@
+{
+  "_comment": "DEMONSTRATION fixtures for Demo Mode (scripts/init_demo.py). Everything here is invented to show every dashboard feature. None of it is measured SentinelAI performance or real agent output. Counts that the dashboard can derive (alerts, incidents, messages, confusion matrix) are NOT written here: init_demo.py computes them from the fixture messages and fixtures/features_sample.csv.",
+  "network": "fixture-net",
+  "live_status": {
+    "state": "finished",
+    "speed": 60,
+    "replay_start": "2026-01-10T08:00:00Z",
+    "replay_end": "2026-01-10T09:47:30Z",
+    "illustrative_wall_seconds": 107.5,
+    "max_replay_lag_s": 0.18,
+    "note": "DEMONSTRATION: illustrative replay status for the 32 fixture flows (fixtures/features_sample.csv) at x60. It is not a measured live run; real replays are written by scripts/run_live.py."
+  },
+  "threshold_versions": [
+    {
+      "event_time": "2026-01-10T08:00:00Z",
+      "changes": [
+        {
+          "rule_id": "R-MANY-PORTS-5MIN",
+          "old": null,
+          "new": 10.0,
+          "source": "initial",
+          "reason": "DEMONSTRATION: starting threshold tuned on the non-test networks (model bundle)."
+        },
+        {
+          "rule_id": "R-DNS-VOLUME-HIGH",
+          "old": null,
+          "new": 1000.0,
+          "source": "initial",
+          "reason": "DEMONSTRATION: starting threshold tuned on the non-test networks (model bundle)."
+        },
+        {
+          "rule_id": "R-DNS-LARGE-QUERY",
+          "old": null,
+          "new": 450.0,
+          "source": "initial",
+          "reason": "DEMONSTRATION: starting threshold tuned on the non-test networks (model bundle)."
+        }
+      ]
+    },
+    {
+      "event_time": "2026-01-10T09:00:00Z",
+      "changes": [
+        {
+          "rule_id": "R-MANY-PORTS-5MIN",
+          "old": 10.0,
+          "new": 11.0,
+          "source": "baseline",
+          "reason": "DEMONSTRATION: hourly update. The clean-traffic baseline of win5_distinct_dst_ports (hosts that raised no alert) rose, so the threshold moved up one +10% step (limit per update), inside the bounds [10, 25]."
+        }
+      ]
+    },
+    {
+      "event_time": "2026-01-10T09:30:00Z",
+      "changes": [
+        {
+          "rule_id": "R-MANY-PORTS-5MIN",
+          "old": 11.0,
+          "new": 12.0,
+          "source": "analyst_feedback",
+          "reason": "DEMONSTRATION: analyst rejected alert-0009 (scheduled monitoring sweep from 10.0.1.5) as a false positive; the rule rises one more step. It can never rise above the value of a confirmed attack alert (alert-0001 from 203.0.113.66)."
+        },
+        {
+          "rule_id": "R-DNS-LARGE-QUERY",
+          "old": 450.0,
+          "new": 460.0,
+          "source": "baseline",
+          "reason": "DEMONSTRATION: the clean DNS baseline of 10.0.2.15 (70-90 byte queries) moved the threshold up by a small step, still inside the bounds [450, 540]."
+        }
+      ]
+    }
+  ],
+  "threshold_events": [
+    {
+      "rule_id": "R-DNS-LARGE-QUERY",
+      "kind": "drift_guard",
+      "event_time": "2026-01-10T09:45:00Z",
+      "detail": "DEMONSTRATION: a further raise of R-DNS-LARGE-QUERY was refused by the step limit (+10% per update) and the drift guard."
+    }
+  ],
+  "feedback": [
+    {
+      "alert_id": "alert-0009",
+      "verdict": "rejected",
+      "analyst": "Demo analyst",
+      "comment": "DEMONSTRATION: 10.0.1.5 is the scheduled monitoring server; this port sweep is expected."
+    },
+    {
+      "alert_id": "alert-0001",
+      "verdict": "confirmed",
+      "analyst": "Demo analyst",
+      "comment": "DEMONSTRATION: outside scanner 203.0.113.66 probing the web server."
+    }
+  ],
+  "illustrative_timings_s": {
+    "_comment": "DEMONSTRATION offsets used to write stage timestamps for the fixture messages. Not measured.",
+    "ingest_after_event": 0.004,
+    "feature_extraction_and_scoring": 0.007,
+    "alert_written_after_scoring": 0.002,
+    "investigation_after_last_alert": 0.31,
+    "response_after_investigation": 0.05,
+    "containment_after_assessment": 0.03,
+    "report_after_assessment": 0.42
+  },
+  "extra_messages": [
+    {
+      "message_id": "contain-0008",
+      "message_type": "ContainmentAction",
+      "schema_version": "1.0",
+      "created_at": "2026-01-10T08:47:12Z",
+      "producer": "response_agent",
+      "evidence_refs": [
+        "incident:inc-0001",
+        "assessment:assess-0001",
+        "alert:alert-0002"
+      ],
+      "network": "fixture-net",
+      "incident_id": "inc-0001",
+      "incident_version": 2,
+      "assessment_id": "assess-0001",
+      "action_id": "act-5b0c2e7d91a4f3c6",
+      "action": "isolate_host",
+      "operation": "hold",
+      "target": {
+        "kind": "host",
+        "value": "10.0.1.25"
+      },
+      "severity": "High",
+      "catalogue_rule": "CONTAIN-HIGH-ISOLATE-HOST",
+      "technique_ids": [
+        "T1595"
+      ],
+      "reason": "Severity High (SEV-MULTISTAGE-OBJECTIVE): 10.0.1.25 (mail server) was probed by 203.0.113.66 during the incident; isolate it. Waiting for analyst confirmation: the host is a critical asset (DEMONSTRATION example of the critical-asset hold).",
+      "undo": "Undo removes the simulated rule for 10.0.1.25. Dashboard: Response & Control page, action act-5b0c2e7d91a4f3c6, button Undo; API: POST /api/containment/act-5b0c2e7d91a4f3c6/undo. Only simulated tables change.",
+      "simulated": true,
+      "reversible": true,
+      "requires_confirmation": true,
+      "analyst": null,
+      "responds_to": null
+    }
+  ]
+}

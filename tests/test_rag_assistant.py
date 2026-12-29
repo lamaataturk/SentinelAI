@@ -78,6 +78,19 @@ def test_graph_follows_shared_hosts_only_when_asked(run):
     assert any(p.startswith("host:") for _, _, path in other for p in path)
 
 
+def test_history_of_an_updated_incident_comes_from_shared_memory(run):
+    messages, _ = run
+    docs = {d.doc_id: d for d in build_corpus(messages)}
+    assert [d for d in docs if d.startswith("history:")] == [f"history:{INC}"]     # the only incident with 2 versions
+    text = docs[f"history:{INC}"].text
+    assert "2 versions" in text and "version 1 (" in text and ": 4 alerts" in text and ": 8 alerts" in text
+    g = build_graph(list(docs.values()))
+    assert graph_retrieve(g, "How did this incident change since the earlier version?", INC)[0][0] == f"history:{INC}"
+    assert graph_retrieve(g, "Which hosts are involved?", INC)[0][0] == f"incident:{INC}"
+    answer = _assistant(messages).ask("What was the previous version of this incident?", INC)
+    assert any(s["doc_id"] == f"history:{INC}" for s in answer["sources"])
+
+
 def test_question_entities():
     e = question_entities("Did 10.0.0.5 do T1048 exfiltration in inc-fox-77b7075fdda3?")
     assert e["ips"] == ["10.0.0.5"] and e["techniques"] == ["T1048"]
@@ -184,3 +197,41 @@ def test_api_answers_and_validates(run, tmp_path, monkeypatch):
     assert refused["status"] == "refused"
     assert client.post("/api/assistant/ask", json={"incident_id": "inc-nope", "question": "x"}).status_code == 404
     assert client.post("/api/assistant/ask", json={"incident_id": "bad", "question": "x"}).status_code == 422
+
+
+# ------------------------------------------------------------------ general questions (dashboard sidebar)
+def test_general_questions_use_project_docs_and_incident_questions_do_not(run):
+    messages, _ = run
+    assistant = _assistant(messages, include_project=True)
+    general = assistant.ask("What is SentinelAI and which agents does it have?")
+    assert general["status"] == "llm_unavailable" and general["incident_id"] is None
+    kinds = [s["kind"] for s in general["sources"]]
+    assert "project" in kinds and all(s["refs"] for s in general["sources"])
+    scoped = assistant.ask("What is SentinelAI and which agents does it have?", INC)
+    assert "project" not in {s["kind"] for s in scoped["sources"]}
+
+
+def test_incident_retrieval_follows_the_question_not_only_the_incident(run):
+    """The walk from the incident in scope used to fill every answer with the same workflow statements."""
+    messages, _ = run
+    hits = _assistant(messages).retriever.retrieve("What does the suggested technique mean and what should I check?", INC)
+    assert {h.doc.kind for h in hits} & {"technique", "playbook"}
+    assert sum(h.doc.kind == "workflow" for h in hits) < len(hits) / 2
+
+
+def test_api_general_question_and_retrieval_errors_are_reported(run, tmp_path, monkeypatch):
+    messages, db = run
+    monkeypatch.setenv("SENTINELAI_EMBEDDINGS", "tfidf")
+    monkeypatch.setenv("SENTINELAI_ASSISTANT_INDEX", str(tmp_path / "index"))
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    app = create_app(Settings(mode="live", db_path=db, reports_dir=tmp_path / "r", flows_csv=None))
+    client = TestClient(app)
+    body = client.post("/api/assistant/ask", json={"question": "How does containment undo work?"}).json()
+    assert body["status"] == "llm_unavailable" and body["incident_id"] is None and body["mode"] == "live"
+    assert body["claims"] and all(c["citations"] for c in body["claims"])
+
+    def broken(*_a, **_k):
+        raise RuntimeError("index unavailable")
+    monkeypatch.setattr(app.state.service._assistant().retriever, "retrieve", broken)
+    failed = client.post("/api/assistant/ask", json={"incident_id": INC, "question": "Which hosts?"})
+    assert failed.status_code == 503 and "retrieval failed" in failed.json()["detail"].lower()

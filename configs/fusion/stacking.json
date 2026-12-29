@@ -1,0 +1,26 @@
+{
+  "method": "stacking",
+  "rf_weight": 6.786715207588159,
+  "rule_weights": {
+    "R-MANY-PORTS-5MIN": 3.9757002416622407,
+    "R-DNS-VOLUME-HIGH": 0.0,
+    "R-DNS-LARGE-QUERY": 1.6358234141844308
+  },
+  "threshold": 0.21,
+  "intercept": -1.5663802335782169,
+  "rf_threshold": null,
+  "version": "sentinelai-fusion-1.0",
+  "provenance": {
+    "script": "scripts/evaluate_fusion.py",
+    "tuned_on": [
+      "russellmitchell",
+      "shaw",
+      "santos"
+    ],
+    "rule_thresholds": {
+      "R-MANY-PORTS-5MIN": 10.0,
+      "R-DNS-VOLUME-HIGH": 1000.0,
+      "R-DNS-LARGE-QUERY": 450.0
+    }
+  }
+}

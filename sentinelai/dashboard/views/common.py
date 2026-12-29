@@ -6,9 +6,15 @@ import streamlit as st
 from sentinelai.dashboard import theme
 from sentinelai.dashboard.client import ApiClient, ApiError
 
+MODE_KEY = "_g_mode"          # "demo" or "live"; set by app.py (absent when a view runs on its own)
+
 
 def client() -> ApiClient:
     return st.session_state["api_client"]
+
+
+def current_mode() -> str | None:
+    return st.session_state.get(MODE_KEY)
 
 
 def fetch(path: str, **params):
@@ -16,9 +22,10 @@ def fetch(path: str, **params):
     try:
         return client().get(path, **params)
     except ApiError as exc:
+        mode = current_mode()
         if exc.status is None:
-            theme.banner(f"Backend not reachable. {exc.detail}",
-                         "error")
+            theme.banner(f"Backend not reachable{f' ({mode} API)' if mode else ''}. {exc.detail}"
+                         + (" Start both APIs with: python scripts/run_platform.py" if mode else ""), "error")
         elif exc.status == 404:
             theme.banner(f"Not found: {exc.detail}", "error")
         else:
@@ -28,6 +35,22 @@ def fetch(path: str, **params):
 
 def system() -> dict:
     return fetch("/api/system")
+
+
+def _restore(key: str, options: list) -> None:
+    """Widgets that are not drawn in a run lose their state; keep the last choice per key."""
+    keep = f"_keep_{key}"
+    if st.session_state.get(key) not in options:
+        st.session_state[key] = st.session_state.get(keep) if st.session_state.get(keep) in options else options[0]
+
+
+def tabs(key: str, options: list[str], format_func=None, label: str = "View") -> str:
+    """Horizontal tab bar (a radio, so only the chosen tab is computed); remembers the choice."""
+    _restore(key, options)
+    choice = st.radio(label, options, horizontal=True, key=key, label_visibility="collapsed",
+                      format_func=format_func or str)
+    st.session_state[f"_keep_{key}"] = choice
+    return choice
 
 
 def incident_picker(incidents: list[dict], key: str = "incident_id", label: str = "Incident") -> str | None:
@@ -41,6 +64,17 @@ def incident_picker(incidents: list[dict], key: str = "incident_id", label: str 
     labels = {i["incident_id"]: f"{i['incident_id']} · {i['severity'] or 'Unassessed'} · "
                                 + (f"P{i['triage_priority']} · " if i.get("triage_priority") else "")
                                 + f"{i['alert_count']} alert(s) · v{i['version']}" for i in incidents}
-    if st.session_state.get(key) not in ids:
-        st.session_state[key] = ids[0]
-    return st.selectbox(label, ids, key=key, format_func=labels.get)
+    _restore(key, ids)
+    value = st.selectbox(label, ids, key=key, format_func=labels.get)
+    st.session_state[f"_keep_{key}"] = value
+    return value
+
+
+def analyst_input(key: str) -> str:
+    """Analyst name box; the name typed in one section is reused by the others (self-reported)."""
+    if key not in st.session_state and st.session_state.get("_keep_analyst"):
+        st.session_state[key] = st.session_state["_keep_analyst"]
+    name = st.text_input("Analyst name (self-reported, not authenticated)", key=key, max_chars=100)
+    if name:
+        st.session_state["_keep_analyst"] = name
+    return name
