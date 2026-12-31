@@ -38,3 +38,41 @@ python scripts/evaluate_adaptive_rules.py --networks fox --start 2022-01-17T23:5
 ## Decision
 
 `DEFAULT_BOUNDS` in `sentinelai/detection/adaptive.py` is now floor = tuned value, ceiling unchanged: many ports [10, 25], DNS volume [1000, 1500], DNS size [450, 540]. The first floors are kept as `WIDE_BOUNDS` for comparison runs. `--no-adaptive` still gives fixed thresholds. Not chosen: a 24 h warm-up (does not fix it), feedback only (same result as the floor on AIT, but drops the traffic baseline the project asked for).
+
+## Further test networks: harrison, wardbeck, wheeler, wilson
+
+Added after the decision above. These are test networks, so they are reported only and were not used to choose the policy. Unlike the fox run, each replay covers the whole network. Commands (Windows PowerShell):
+
+```
+python scripts/evaluate_adaptive_rules.py --networks wardbeck --policies fixed adaptive_default adaptive_tuned_floor
+python scripts/evaluate_adaptive_rules.py --networks harrison --policies fixed adaptive_default adaptive_tuned_floor
+python scripts/evaluate_adaptive_rules.py --networks wheeler --policies fixed adaptive_default adaptive_tuned_floor
+python scripts/evaluate_adaptive_rules.py --networks wilson --policies fixed adaptive_default adaptive_tuned_floor
+```
+
+The script's output files are in `docs/evaluation/adaptive/`. Threshold order below: DNS size / DNS volume / many ports.
+
+| Network | Policy | Attack flows alerted | Missed | Benign alerted | Precision | Recall | F1 | Thresholds at the end |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| wardbeck | fixed (tuned) | 19,550 | 625 | 53,296 | 0.268 | 0.969 | 0.420 | 450 / 1000 / 10 |
+| wardbeck | adaptive, first floors | 19,550 | 625 | 76,661 | 0.203 | 0.969 | 0.336 | 350 / 410 / 5 |
+| wardbeck | **adaptive, floor = tuned (default)** | 19,550 | 625 | 53,296 | 0.268 | 0.969 | 0.420 | 450 / 1000 / 10 |
+| harrison | fixed (tuned) | 91,111 | 9,241 | 23,091 | 0.798 | 0.908 | 0.849 | 450 / 1000 / 10 |
+| harrison | adaptive, first floors | 91,115 | 9,237 | 45,986 | 0.665 | 0.908 | 0.767 | 450 / 1000 / 5 |
+| harrison | **adaptive, floor = tuned (default)** | 91,111 | 9,241 | 23,091 | 0.798 | 0.908 | 0.849 | 450 / 1000 / 10 |
+| wheeler | fixed (tuned) | 109,282 | 3,288 | 68,682 | 0.614 | 0.971 | 0.752 | 450 / 1000 / 10 |
+| wheeler | adaptive, first floors | 109,283 | 3,287 | 99,366 | 0.524 | 0.971 | 0.680 | 360 / 800 / 5 |
+| wheeler | **adaptive, floor = tuned (default)** | 109,282 | 3,288 | 68,682 | 0.614 | 0.971 | 0.752 | 450 / 1000 / 10 |
+| wilson | fixed (tuned) | 54,968 | 6,572 | 84,701 | 0.394 | 0.893 | 0.546 | 450 / 1000 / 10 |
+| wilson | adaptive, first floors | 55,776 | 5,764 | 127,523 | 0.304 | 0.906 | 0.456 | 350 / 640 / 5 |
+| wilson | **adaptive, floor = tuned (default)** | 54,968 | 6,572 | 84,701 | 0.394 | 0.893 | 0.546 | 450 / 1000 / 10 |
+
+### What these add
+
+* **The tuned floor holds on all four.** With it, the counts are identical to fixed thresholds, and they equal the batch "RF OR rules" results in `detection_results.md`.
+* **The first floors add many false alarms for little gain.** Over the four networks they alert 813 more attack flows and 119,766 more benign flows.
+* **Wilson is the one network with a noticeable gain**: 808 more attack flows (recall 0.893 to 0.906), for 42,822 more false alarms, about 53 per extra attack flow. This is a larger gain than the earlier runs showed, but precision still drops from 0.394 to 0.304.
+
+### For the decision to keep the tuned floor
+
+These results support it. The floor is not free: on wilson a lower threshold would have caught some attacks that are missed today. The evidence covers AIT networks only; on traffic with different behaviour, the floors would need to be validated again.
