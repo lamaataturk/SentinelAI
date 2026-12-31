@@ -81,3 +81,80 @@ python scripts/run_live.py --synthetic --speed 60
 | Incident update | 311 | 320.4 ms | 307.9 ms | 510.9 ms | 1.04 s |
 
 Other numbers of that run: 360 s wall for 6 h of event time; the dispatcher was busy 175 s and the Detection Agent 95 s; maximum replay lag 0.27 s; 312 incident versions, each assessed, 8 reports written and 298 report requests superseded by a newer version within the 30 s report interval; 0 contract errors, 0 dispatcher errors. All alerts fell into one incident (rated Low, so containment was `log_only`), which is why the incident rows have n = 1. Incident update latency already rises to about 0.3 s with 1,265 alerts because of the full re-investigation per wake-up; on fox it will be far larger.
+
+## wardbeck at x60: live alerts compared with the batch agent
+
+Run on 19 Jan 2022, the wardbeck day with the most attack flows (the 5 minutes before midnight are included in the window), from the original archive `wardbeck_netflows.zip` with the deployed `malak_random_forest.joblib`, default settings (adaptive rules and containment on). Machine: Windows laptop, Intel Core i7-12650HX (14 cores), 16 GB RAM, Python 3.15.2.
+
+```
+python scripts/run_live.py --network wardbeck --source zip --speed 60 --start 2022-01-18T23:55:00Z --end 2022-01-20T00:00:00Z --out outputs/live_stream/wardbeck-19jan
+```
+
+### Do the live alerts equal the batch Detection Agent's?
+
+**Yes.** The batch `DetectionAgent` was run on the same flows from `features_wardbeck.csv.gz`, and the two sets of alerts were compared flow by flow.
+
+| Check | Result |
+|---|---:|
+| Flows compared | 96,879 |
+| Alerts, batch / live | 29,607 / 29,607 |
+| Alerts only in batch / only in live | 0 / 0 |
+| Alerts with a different detector or rule hits | 0 |
+| Alerts with a different RF score (tolerance 1e-9) | 0 |
+| Flows with different window features (live against the feature file) | 0 |
+
+The thresholds stayed at version 1 for the whole run, so both agents used the same rule thresholds.
+
+Evaluation only, using labels after the run: all 7,817 attack flows were alerted, and so were 21,790 benign flows. Only 26% of the alerts are attack flows. Equality with the batch agent shows that the live path is consistent, not that the detector is precise.
+
+The comparison used this script (no project file was changed):
+
+```python
+import pandas as pd
+from sentinelai.detection.agent import DetectionAgent
+from sentinelai.platform.shared_memory import SharedMemory
+
+run = "outputs/live_stream/wardbeck-19jan"
+df = pd.read_csv("data/processed/features_wardbeck.csv.gz")
+t = pd.to_datetime(df["start_time"], utc=True, format="mixed")
+day = df[(t >= pd.Timestamp("2022-01-18T23:55:00Z")) & (t < pd.Timestamp("2022-01-20T00:00:00Z"))].reset_index(drop=True)
+
+mem = SharedMemory(run + "/batch_compare.db")
+DetectionAgent("outputs/malak_random_forest.joblib", mem).run(day)
+batch = {a["evidence_refs"][0]: a for a in mem.read("Alert")}
+live = {a["evidence_refs"][0]: a for a in SharedMemory(run + "/sentinelai_live.db").read("Alert")}
+both = batch.keys() & live.keys()
+
+print("flows compared:", len(day))
+print("batch alerts:", len(batch), " live alerts:", len(live))
+print("only in batch:", len(batch.keys() - live.keys()), " only in live:", len(live.keys() - batch.keys()))
+print("different detector or rule hits:", sum((batch[k]["detector"], sorted(batch[k]["rule_hits"])) != (live[k]["detector"], sorted(live[k]["rule_hits"])) for k in both))
+print("different RF score:", sum(abs(batch[k]["rf_score"] - live[k]["rf_score"]) > 1e-9 for k in both))
+label = dict(zip("flow:" + day["flow_id"].astype(str), day["label"]))
+print("attack flows:", int(day["label"].sum()), " attack alerted:", sum(label.get(k) == 1 for k in live), " benign alerted:", sum(label.get(k) == 0 for k in live))
+```
+
+### Latency
+
+**wardbeck replay at x60, 96,879 flows (archive)**
+
+| Metric | n | Mean | p50 | p95 | Max |
+|---|---:|---:|---:|---:|---:|
+| Detection latency (event to alert) | 29,607 | 210.8 ms | 59.4 ms | 936.3 ms | 4.21 s |
+| Ingest to alert (processing only) | 29,607 | 117.8 ms | 42.4 ms | 527.2 ms | 3.11 s |
+| Scoring (features+RF+rules) | 29,607 | 16.4 ms | 3.3 ms | 23.4 ms | 785.7 ms |
+| Replay lag | 29,607 | 92.9 ms | 0.7 ms | 516.0 ms | 3.21 s |
+| Time to incident | 6 | 19.14 s | 2.45 s | 78.49 s | 102.20 s |
+| Time to assessment | 6 | 24.59 s | 12.66 s | 82.43 s | 104.04 s |
+| Time to containment | 6 | 24.79 s | 12.92 s | 82.66 s | 104.18 s |
+| End to end (to report) | 6 | 26.02 s | 15.02 s | 83.70 s | 104.75 s |
+| Incident update | 281 | 804.3 ms | 438.6 ms | 2.29 s | 11.88 s |
+
+Run facts: 29,607 alerts, 6 incidents (latest severity of all 6: Low), 290 incident updates and 290 assessments, 14 containment actions on the simulated layer (6 `log_only`, 8 `raise_monitoring`), 0 contract or reference errors, 0 dispatcher errors.
+
+How to read it:
+
+* A typical flow is handled quickly: the median event-to-alert time is 59.4 ms and the median replay lag 0.7 ms.
+* Incidents take much longer than single alerts. With only 6 incidents, the p95 and maximum describe one or two slow cases, not a stable distribution.
+* These timings should not be compared directly with the fox run above: the network, day and machine all differ.
+* As noted at the top, a real exporter sends a record when a flow ends, which adds to every number here.
