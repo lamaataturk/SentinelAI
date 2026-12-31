@@ -41,6 +41,8 @@ python scripts/evaluate_adaptive_rules.py --networks fox --start 2022-01-17T23:5
 
 ## Further test networks: harrison, wardbeck, wheeler, wilson
 
+Measured before the DNS rule change of 31 Dec 2026.
+
 Added after the decision above. These are test networks, so they are reported only and were not used to choose the policy. Unlike the fox run, each replay covers the whole network. Commands (Windows PowerShell):
 
 ```

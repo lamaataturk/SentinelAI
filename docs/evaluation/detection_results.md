@@ -1,5 +1,7 @@
 # Detection Agent: results
 
+> **Note:** the "Rules only", "RF OR rules" and `R-DNS-LARGE-QUERY` results on this page were measured before the DNS rule change of 31 Dec 2026. The Random Forest results are not affected. See [the audit of 31 Dec 2026](audit_2026-12-31.md).
+
 The Detection Agent combines a Random Forest (RF) with three rules. The deployed RF does not use IP addresses as inputs. An alert is raised if the RF **or** any rule fires (decision policy `or`). All results are per recorded Netflow record; an "attack flow" is one labelled as attack in the AIT dataset.
 
 ## Data split
@@ -37,6 +39,29 @@ FPR is the false positive rate: the share of benign flows that raised an alert.
 * The RF has a much higher F1 than the rules alone.
 * The default OR policy finds 4,216 more attack flows than the RF alone and raises 184,182 more false alarms. It gives the highest recall and a lower F1.
 * AND gives fewer false alarms and lower recall.
+
+## After the DNS rule change (31 Dec 2026)
+
+The rules `R-DNS-VOLUME-HIGH` and `R-DNS-LARGE-QUERY` now fire only on DNS flows (source or destination port 53). The thresholds and the Random Forest did not change. These numbers come from `held_out/evaluation/confusion_per_network.csv`.
+
+| Approach | Precision | Recall | F1 | FPR | TN | FP | FN | TP |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Rules only | 0.711 | 0.778 | 0.743 | 0.058 | 1,864,028 | 115,712 | 81,323 | 284,487 |
+| RF OR rules (default) | 0.698 | 0.923 | 0.795 | 0.074 | 1,833,865 | 145,875 | 28,287 | 337,523 |
+
+RF OR rules, per test network:
+
+| Network | Precision | Recall | F1 | FPR | TN | FP | FN | TP |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| fox | 0.685 | 0.937 | 0.792 | 0.109 | 250,092 | 30,643 | 4,458 | 66,715 |
+| harrison | 0.956 | 0.903 | 0.929 | 0.012 | 333,186 | 4,121 | 9,760 | 90,592 |
+| wardbeck | 0.376 | 0.969 | 0.542 | 0.088 | 337,591 | 32,458 | 625 | 19,550 |
+| wheeler | 0.725 | 0.948 | 0.822 | 0.096 | 383,153 | 40,483 | 5,842 | 106,728 |
+| wilson | 0.586 | 0.876 | 0.702 | 0.067 | 529,843 | 38,170 | 7,602 | 53,938 |
+
+With RF OR rules, false alarms fell from 270,821 to 145,875, and recall fell from 0.934 to 0.923. The Random Forest alone still has a higher F1 (0.854).
+
+The Random Forest counts in that file differ from this page by 34 flows out of 2.3 million, because the two runs used slightly different copies of the model. The rounded results are the same.
 
 ## Random Forest per test network
 

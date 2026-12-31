@@ -84,6 +84,8 @@ Other numbers of that run: 360 s wall for 6 h of event time; the dispatcher was 
 
 ## wardbeck at x60: live alerts compared with the batch agent
 
+Measured before the DNS rule change of 31 Dec 2026.
+
 Run on 19 Jan 2022, the wardbeck day with the most attack flows (the 5 minutes before midnight are included in the window), from the original archive `wardbeck_netflows.zip` with the deployed `malak_random_forest.joblib`, default settings (adaptive rules and containment on). Machine: Windows laptop, Intel Core i7-12650HX (14 cores), 16 GB RAM, Python 3.15.2.
 
 ```
