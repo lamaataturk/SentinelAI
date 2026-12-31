@@ -25,6 +25,7 @@ from uuid import uuid4
 
 import logging
 import threading
+import time
 
 import pandas as pd
 
@@ -33,13 +34,15 @@ from sentinelai.investigation.evidence_links import LinkConfig, link_alerts_to_f
 from sentinelai.investigation.workflow import investigate_incident
 from sentinelai.platform.config import ROOT, Settings, load_flow_ids
 from sentinelai.platform.insights import Insights
-from sentinelai.platform.metadata import all_meta, message_count
+from sentinelai.platform.live_store import csv_flows, feature_flows, flow_count, query_flows
+from sentinelai.platform.metadata import all_meta, get_meta, message_count
 from sentinelai.platform.operations import Operations
 from sentinelai.platform.reviews import ReviewStore, recommendation_fingerprint, recommendation_ref
 from sentinelai.platform.shared_memory import SharedMemory
 from sentinelai.reporting.reporting_agent import ReportingAgent
 from sentinelai.reporting.traceability import EvidenceValidator
 from sentinelai.investigation.anomaly import AnomalySignalStore
+from sentinelai.response.lab_firewall import firewall_state
 from sentinelai.telemetry.store import EvidenceStore
 
 log = logging.getLogger(__name__)
@@ -130,16 +133,60 @@ class PlatformService:
         self.anomaly_signals = AnomalySignalStore(str(settings.db_path))
         self.reviews = ReviewStore(str(settings.db_path))
         self.validator = EvidenceValidator()
+        self._flows_lock = threading.Lock()
         self.insights = Insights(self)
         self.operations = Operations(self)
 
     # ------------------------------------------------------------ helpers
-    @cached_property
+    def _messages(self, message_type: str) -> list[dict]:
+        """Every stored message of one type, parsed once per message count (messages are append-only).
+        Callers must not modify the dicts."""
+        key = message_count(self.settings.db_path)
+        cache = self.__dict__.setdefault("_messages_cache", {})
+        if message_type not in cache or cache[message_type][0] != key:
+            cache[message_type] = (key, self.memory.read(message_type))
+        return cache[message_type][1]
+
+    @property
     def flow_ids(self) -> set[str] | None:
+        """IDs of the flows that can be opened: the flows the live capture stored in this database (or
+        saved next to it), otherwise the configured feature file. None when there is neither."""
         if self.settings.mode == "lab":                  # the lab stores its synthetic flows itself
             from sentinelai.lab.runner import lab_flow_ids
             return lab_flow_ids(self.settings.db_path)
-        return load_flow_ids(self.settings.flows_csv)
+        now = time.monotonic()
+        cached = getattr(self, "_flow_ids_cache", None)
+        if cached is not None and (cached[2] is None or now - cached[2] < 0.5):
+            return cached[1]
+        count = flow_count(self.settings.db_path) if self.settings.mode == "live" else None
+        if cached is not None and cached[0] == count:
+            self._flow_ids_cache = (count, cached[1], now)
+            return cached[1]
+        ids = {f["flow_id"] for f in self.captured_flows()} if self.settings.mode == "live" else set()
+        ids = ids or load_flow_ids(self.settings.flows_csv)
+        self._flow_ids_cache = (count, ids, now if self.settings.mode == "live" else None)
+        return ids
+
+    def captured_flows(self) -> list[dict]:
+        """The real flows of a live capture: the live_flows table, or the run's own CSV for older captures."""
+        with self._flows_lock:
+            count = flow_count(self.settings.db_path)
+            if not count:
+                key = message_count(self.settings.db_path)
+                cached = getattr(self, "_saved_flows_cache", None)
+                if cached is None or cached[0] != key or not cached[1]:
+                    flows = csv_flows(self.settings.db_path)
+                    if not flows and self.settings.mode == "demo" and self.settings.flows_csv:
+                        flows = feature_flows(self.settings.flows_csv)     # the synthetic flows of the demo scenario
+                    cached = self._saved_flows_cache = (key, flows)
+                return cached[1]
+            have = getattr(self, "_captured_cache", [])
+            done = next((n for n, f in enumerate(have) if n >= len(have) - 500 and f["scored_at"] is None), len(have))
+            if done < len(have) or len(have) != count:      # read only what is new or was not scored yet
+                have = have[:done]
+                have = self._captured_cache = have + query_flows(
+                    self.settings.db_path, "WHERE rowid > ? ORDER BY rowid", (have[-1]["seq"] if have else 0,))
+            return have
 
     @cached_property
     def knowledge(self) -> dict:
@@ -161,6 +208,14 @@ class PlatformService:
             cached = self._alert_cache = (key, self.memory.read("Alert"))
         return cached[1]
 
+    def meta(self, key: str) -> str | None:
+        return get_meta(self.settings.db_path, key)
+
+    def run_state(self) -> dict:
+        """What is on screen and what is real about it (monitor.run_state): one answer for every page."""
+        from sentinelai.platform.monitor import run_state
+        return run_state(self)
+
     @property
     def data_source(self) -> str:
         source = all_meta(self.settings.db_path).get("data_source")
@@ -170,14 +225,14 @@ class PlatformService:
 
     def _incident_groups(self) -> dict[str, list[dict]]:
         groups: dict[str, list[dict]] = {}
-        for update in self.memory.read("IncidentUpdate"):
+        for update in self._messages("IncidentUpdate"):
             groups.setdefault(update["incident_id"], []).append(update)
         for versions in groups.values():
             versions.sort(key=lambda m: m["version"])
         return groups
 
     def _assessments_for(self, incident_id: str, assessments=None) -> list[dict]:
-        items = assessments if assessments is not None else self.memory.read("Assessment")
+        items = assessments if assessments is not None else self._messages("Assessment")
         return sorted(
             (a for a in items if a["incident_id"] == incident_id),
             key=lambda a: (a["incident_version"], a["created_at"]),
@@ -225,7 +280,11 @@ class PlatformService:
         The vector index lives under data/platform/assistant_index, never inside a run folder.
         """
         # Reviews live in their own table, so a decision must rebuild the index too.
-        key = (message_count(self.settings.db_path), len(self.reviews.history()))
+        # So does a firewall rule that ended with its capture: that changes a status without a new message.
+        from sentinelai.platform.operations import Operations
+        status = tuple(sorted((i["action_id"], {"ended": "no longer in force", "failed": "failed, never enforced"}.get(
+            i["status"], i["status"])) for i in Operations(self).containment()["items"]))
+        key = (message_count(self.settings.db_path), len(self.reviews.history()), status)
         cached = getattr(self, "_assistant_cache", None)
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -255,7 +314,7 @@ class PlatformService:
         findings, _ = self._findings_state
         try:
             reports = []
-            for request in self.memory.read("ReportRequest"):
+            for request in self._messages("ReportRequest"):
                 try:
                     entry = self.get_report(request["message_id"])
                 except Exception:  # noqa: BLE001 - a broken report entry must not block the assistant
@@ -265,7 +324,8 @@ class PlatformService:
             assistant = build_assistant(self.memory.read(), findings=findings, index_dir=index_dir,
                                         trace_path=index_dir / "trace.jsonl", include_project=True,
                                         reviews=self.reviews.history(), reports=reports,
-                                        signal_summary=self.anomaly_signals.summary())
+                                        signal_summary=self.anomaly_signals.summary(),
+                                        containment_status=key[2] and dict(key[2]))
         except ImportError as exc:
             raise AssistantUnavailable(f"Install the assistant's dependencies (pip install -r requirements-rag.txt): {exc}")
         except Exception as exc:  # noqa: BLE001 - reported to the analyst instead of a bare 500
@@ -326,7 +386,7 @@ class PlatformService:
             warnings.append("Demo database is not initialised. Run: python scripts/init_demo.py")
         if self.settings.mode == "live" and source == "fixtures":
             warnings.append("Live mode is pointed at a database that contains demo fixtures.")
-        if flows is None:
+        if flows is None and message_count(db):
             warnings.append("No flow file configured: flow: references are not checked.")
         if self.settings.mode == "lab":
             warnings.append("Attack Simulation Lab: every record in this database is SYNTHETIC (generated in "
@@ -343,10 +403,11 @@ class PlatformService:
             "flow_ids_available": len(flows) if flows is not None else 0,
             "initialised_at": meta.get("initialised_at"),
             "schema_version": SCHEMA_VERSION,
-            "authentication": "none (local prototype; analyst names are self-reported)",
-            # No real system is ever changed. Since 14 Dec 2026 the Response Agent can act on the
-            # SIMULATED enforcement layer (ContainmentAction messages); those are counted here.
-            "actions_executed_automatically": False,
+            "authentication": ("administrator login" if self.settings.auth_db else
+                               "none (in-process use; analyst names are self-reported)"),
+            # True only when the capture really changed this laptop's firewall (table lab_firewall). Every
+            # other action stays on the SIMULATED enforcement layer; those are counted below.
+            "actions_executed_automatically": any(e["event"] == "blocked" for e in firewall_state(db)["events"]),
             "simulated_containment_actions": len(self.memory.message_ids("ContainmentAction")),
             "warnings": warnings,
         }
@@ -355,8 +416,8 @@ class PlatformService:
     def stats(self) -> dict:
         alerts = self.alerts()
         groups = self._incident_groups()
-        assessments = self.memory.read("Assessment")
-        requests = self.memory.read("ReportRequest")
+        assessments = self._messages("Assessment")
+        requests = self._messages("ReportRequest")
 
         severity = Counter({s: 0 for s in SEVERITIES})
         severity["Unassessed"] = 0
@@ -439,7 +500,7 @@ class PlatformService:
 
     def _incident_severities(self) -> dict[str, str | None]:
         """Current severity of each incident (its latest version's newest assessment)."""
-        assessments = self.memory.read("Assessment")
+        assessments = self._messages("Assessment")
         return {incident_id: (current["severity"] if (current := self._current_assessment(
                     versions[-1]["version"], self._assessments_for(incident_id, assessments))) else None)
                 for incident_id, versions in self._incident_groups().items()}
@@ -522,7 +583,7 @@ class PlatformService:
     # ------------------------------------------------------------ incidents
     def list_incidents(self) -> dict:
         groups = self._incident_groups()
-        assessments = self.memory.read("Assessment")
+        assessments = self._messages("Assessment")
         items = []
         for incident_id, versions in groups.items():
             latest = versions[-1]
@@ -1135,7 +1196,7 @@ class PlatformService:
                          max_refs: int | None = None) -> dict:
         groups = self._incident_groups()
         items = []
-        for a in self.memory.read("Assessment"):
+        for a in self._messages("Assessment"):
             if incident_id is not None and a["incident_id"] != incident_id:
                 continue
             versions = groups.get(a["incident_id"])
@@ -1216,8 +1277,8 @@ class PlatformService:
 
     def list_reports(self) -> dict:
         groups = self._incident_groups()
-        assessments = {a["message_id"]: a for a in self.memory.read("Assessment")}
-        items = [self._report_entry(r, groups, assessments) for r in self.memory.read("ReportRequest")]
+        assessments = {a["message_id"]: a for a in self._messages("Assessment")}
+        items = [self._report_entry(r, groups, assessments) for r in self._messages("ReportRequest")]
         items.sort(key=lambda r: r["requested_at"], reverse=True)
         return {"items": items, "total": len(items)}
 
@@ -1231,7 +1292,7 @@ class PlatformService:
     def get_report(self, request_id: str) -> dict:
         request = self._request(request_id)
         groups = self._incident_groups()
-        assessments = {a["message_id"]: a for a in self.memory.read("Assessment")}
+        assessments = {a["message_id"]: a for a in self._messages("Assessment")}
         entry = self._report_entry(request, groups, assessments)
         path = self._report_path(request_id)
         entry["content"] = path.read_text(encoding="utf-8") if path.is_file() else None
@@ -1271,6 +1332,16 @@ class PlatformService:
             raise NotFound(f"report {request_id} has not been generated yet")
         return path
 
+    def report_pdf(self, request_id: str) -> tuple[str, bytes]:
+        from sentinelai.platform.monitor import run_state
+        from sentinelai.reporting.pdf import available, report_pdf
+        path = self.report_file(request_id)
+        if not available():
+            raise AssistantUnavailable("PDF export needs one more package: python -m pip install reportlab")
+        written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        return f"{path.stem}.pdf", report_pdf(path.read_text(encoding="utf-8"), label=run_state(self)["source"]["label"],
+                                              generated_at=written)
+
     def generate_report(self, assessment_id: str) -> dict:
         """Run the existing Reporting Agent for an assessment.
 
@@ -1287,7 +1358,7 @@ class PlatformService:
         if not validation["valid"]:
             raise Conflict("evidence validation failed; no report generated: " + "; ".join(validation["errors"][:5]))
 
-        request = next((r for r in self.memory.read("ReportRequest") if r["assessment_id"] == assessment_id), None)
+        request = next((r for r in self._messages("ReportRequest") if r["assessment_id"] == assessment_id), None)
         if request is None:
             request = {
                 "message_id": f"repreq-{uuid4().hex}",

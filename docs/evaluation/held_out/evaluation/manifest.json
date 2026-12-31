@@ -1,0 +1,27 @@
+{
+  "created_at": "2026-12-31T00:08:13+00:00",
+  "script": "scripts/evaluate_detection.py",
+  "model_sha256": "1888c3c2f5d6049dfde1167a2833ad6b906421092ac1cf5af8f67b3681d2674c",
+  "deployed_policy": "Hybrid OR (RF no IP (deployed))",
+  "threshold": 0.4,
+  "split": {
+    "train": [
+      "russellmitchell",
+      "shaw"
+    ],
+    "validation": [
+      "santos"
+    ],
+    "test": [
+      "fox",
+      "harrison",
+      "wardbeck",
+      "wheeler",
+      "wilson"
+    ]
+  },
+  "test_flows": 2345550,
+  "test_attacks": 365810,
+  "dataset": "AIT Netflow Data Set (recorded, simulated company networks), doi 10.5281/zenodo.13168643",
+  "note": "The test networks were never used for training or for choosing a threshold or rule."
+}

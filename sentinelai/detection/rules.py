@@ -55,6 +55,13 @@ RULE_DEFINITIONS = {
     },
 }
 
+# The DNS features describe the source host's last five minutes, so every flow of a host with large DNS carries them.
+# Until 31 Dec 2026 the DNS rules therefore also fired on that host's web traffic (104,591 HTTPS flows of the test
+# networks). They now count on DNS flows only. Chosen on the non-test networks, on each of which it is better
+# (mean rules-only F1 0.496 -> 0.572); docs/evaluation/audit_2026-12-31.md. dns_flows_only=False gives the old result.
+DNS_RULES = ("R-DNS-VOLUME-HIGH", "R-DNS-LARGE-QUERY")
+DNS_PORT = 53
+
 RULE_COLUMNS = [definition["feature"] for definition in RULE_DEFINITIONS.values()]
 
 # The development values above, kept by rule ID so the comparison table can
@@ -112,19 +119,34 @@ def rule_thresholds(overrides=None) -> dict[str, float]:
     return thresholds
 
 
-def detect_rule_hits(row, thresholds=None) -> list[str]:
+def _is_dns(row) -> bool:
+    """False only when the row has ports and neither is 53 (a table without ports cannot be scoped)."""
+    ports = [row.get("dst_port"), row.get("src_port")]
+    return all(p is None for p in ports) or any(p is not None and not pd.isna(p) and int(p) == DNS_PORT for p in ports)
+
+
+def detect_rule_hits(row, thresholds=None, dns_flows_only: bool = True) -> list[str]:
     """Return the IDs of all rules triggered by one flow, in rule order."""
 
     limits = rule_thresholds(thresholds)
+    if not isinstance(row, (Mapping, pd.Series)):
+        raise TypeError("A rule input must be a dictionary or pandas Series.")
+    skipped = DNS_RULES if dns_flows_only and not _is_dns(row) else ()
 
     return [
         rule_id
         for rule_id, definition in RULE_DEFINITIONS.items()
-        if _get_value(row, definition["feature"]) >= limits[rule_id]
+        if rule_id not in skipped and _get_value(row, definition["feature"]) >= limits[rule_id]
     ]
 
 
-def _rule_matrix(df: pd.DataFrame, thresholds=None) -> np.ndarray:
+def _dns_mask(df: pd.DataFrame) -> np.ndarray:
+    """_is_dns() for a table."""
+    ports = [pd.to_numeric(df[c], errors="coerce").eq(DNS_PORT).to_numpy() for c in ("dst_port", "src_port") if c in df]
+    return np.logical_or.reduce(ports) if ports else np.ones(len(df), dtype=bool)
+
+
+def _rule_matrix(df: pd.DataFrame, thresholds=None, dns_flows_only: bool = True) -> np.ndarray:
     """Boolean matrix (rows x rules, in rule order): does each rule fire on each row?
 
     Same semantics as detect_rule_hits(): missing or non-numeric values count as 0.
@@ -141,12 +163,13 @@ def _rule_matrix(df: pd.DataFrame, thresholds=None) -> np.ndarray:
         )
 
     limits = rule_thresholds(thresholds)
+    dns = _dns_mask(df) if dns_flows_only else np.ones(len(df), dtype=bool)
 
     columns = []
     for rule_id, definition in RULE_DEFINITIONS.items():
         values = pd.to_numeric(df[definition["feature"]], errors="coerce")
         values = values.fillna(0.0).to_numpy(dtype=float)
-        columns.append(values >= limits[rule_id])
+        columns.append((values >= limits[rule_id]) & (dns if rule_id in DNS_RULES else True))
 
     return np.column_stack(columns) if columns else np.zeros((len(df), 0), bool)
 
@@ -166,10 +189,10 @@ def apply_rules(df: pd.DataFrame, thresholds=None) -> list[list[str]]:
     ]
 
 
-def rules_predict(df: pd.DataFrame, thresholds=None) -> list[int]:
+def rules_predict(df: pd.DataFrame, thresholds=None, dns_flows_only: bool = True) -> list[int]:
     """Return binary rule-only predictions: 1 if any rule fires."""
 
-    return _rule_matrix(df, thresholds).any(axis=1).astype(int).tolist()
+    return _rule_matrix(df, thresholds, dns_flows_only).any(axis=1).astype(int).tolist()
 
 
 def get_rule_summary(df: pd.DataFrame, thresholds=None) -> dict:
@@ -250,8 +273,9 @@ def tune_rule_thresholds(validation: pd.DataFrame, grid=None, by_network: bool =
         ).fillna(0.0).to_numpy(dtype=float)
         for rule_id in rule_ids
     }
+    dns = _dns_mask(validation)
     fires = {
-        rule_id: {t: values[rule_id] >= t for t in grid[rule_id]}
+        rule_id: {t: (values[rule_id] >= t) & (dns if rule_id in DNS_RULES else True) for t in grid[rule_id]}
         for rule_id in rule_ids
     }
     groups = (

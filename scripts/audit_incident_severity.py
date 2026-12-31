@@ -47,8 +47,10 @@ def true_stage(label: str) -> str:
     return TRUE_STAGE.get(label, "command_and_control")
 
 
-def policy_severity(update: dict) -> tuple[str, str]:
-    """The O-4 table (docs/specs/4_response_agent.md), applied to the incident's content."""
+def policy_severity(update: dict, alerts: dict | None = None) -> tuple[str, str]:
+    """The O-4 table (docs/specs/4_response_agent.md), applied to the incident's content.
+
+    alerts: Alert messages by ID, for the scan rule of 31 Dec 2026 (written here a second time on purpose)."""
     stages = {s["stage"]: s["support"] for s in update["stage_hypotheses"]}
     findings = list(update["candidate_techniques"]) + list(update["stage_hypotheses"])
     strong = any(f["support"] == "strong" for f in findings)
@@ -60,6 +62,14 @@ def policy_severity(update: dict) -> tuple[str, str]:
         return "Medium", "SEV-STRONG-EVIDENCE"
     if len(stages) >= 2:
         return "Medium", "SEV-MULTISTAGE-WEAK"
+    cited = {r[6:] for t in update["candidate_techniques"] if t["technique_id"] == "T1595" for r in t["evidence_refs"]
+             if r.startswith("alert:")} & set(update["alert_ids"])
+    targets = defaultdict(set)
+    for a in (alerts[i] for i in cited if i in (alerts or {})):
+        if a["detector"] == "hybrid":
+            targets[a["src_ip"]].add((a["dst_ip"], a["dst_port"]))
+    if max(map(len, targets.values()), default=0) >= 10:
+        return "Medium", "SEV-CORROBORATED-SCAN"
     if len(update["alert_ids"]) == 1:
         mapped = bool(update["candidate_techniques"] or update["stage_hypotheses"])
         return "Low", "SEV-SINGLE-WEAK" if mapped else "SEV-SINGLE-UNMAPPED"
@@ -80,7 +90,8 @@ def main(argv=None) -> int:
         memory = SharedMemory(args.runs / net / "sentinelai_live.db")
         labels = pd.read_csv(args.features / f"features_{net}.csv.gz",
                              usecols=["flow_id", "label", "label_raw"]).set_index("flow_id")
-        flow_of = {a["message_id"]: a["evidence_refs"][0].removeprefix("flow:") for a in memory.read("Alert")}
+        alerts = {a["message_id"]: a for a in memory.read("Alert")}
+        flow_of = {i: a["evidence_refs"][0].removeprefix("flow:") for i, a in alerts.items()}
         latest = {}
         for u in memory.read("IncidentUpdate"):
             if u["incident_id"] not in latest or u["version"] > latest[u["incident_id"]]["version"]:
@@ -97,7 +108,7 @@ def main(argv=None) -> int:
                 label_incidents[lab][inc["incident_id"]] += int(n)
             stages = {s["stage"]: s["support"] for s in inc["stage_hypotheses"]}
             findings = inc["candidate_techniques"] + inc["stage_hypotheses"]
-            expected, expected_rule = policy_severity(inc)
+            expected, expected_rule = policy_severity(inc, alerts)
             a = assessment.get(inc["incident_id"])
             true_stages = sorted({true_stage(l) for l in attack.unique()}, key=STAGE_ORDER.index)
             rows.append({

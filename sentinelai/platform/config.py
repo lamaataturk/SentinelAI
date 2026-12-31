@@ -15,6 +15,9 @@ fixture demo to real agent output never needs a code change:
                             addresses of the demo and live APIs; the dashboard's global
                             Demo / Live selector talks to one of them at a time
                             (defaults: http://127.0.0.1:8000 and http://127.0.0.1:8001)
+    SENTINELAI_RUNS_DIR     live mode: folder holding one sub-folder per monitoring session
+    SENTINELAI_AUTH_DB      accounts and login sessions (default data/platform/auth/auth.db)
+    SENTINELAI_DASHBOARD_URL  where the login page sends an administrator (default http://127.0.0.1:8501)
     SENTINELAI_API_HOST     address the API listens on (default 127.0.0.1)
     SENTINELAI_API_PORT     port the API listens on (default 8000)
     SENTINELAI_ALLOWED_HOSTS  comma-separated host names the API answers to
@@ -38,6 +41,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = ROOT / "fixtures"
 PLATFORM_DATA_DIR = ROOT / "data" / "platform"
+AUTH_DB = PLATFORM_DATA_DIR / "auth" / "auth.db"
 
 MODES = ("demo", "live", "lab")
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
@@ -77,6 +81,12 @@ class Settings:
     # Behavioural findings (scripts/evaluate_investigation_findings.py output). None looks for
     # behavioral_findings.json next to the database; a missing file means "no findings".
     findings_path: Path | None = None
+    # Live mode: folder with one sub-folder per monitoring session (sentinelai/platform/sessions.py).
+    runs_dir: Path | None = None
+    # Accounts and sessions of the login. None (tests, in-process use) serves without a login;
+    # from_env(), which every started API uses, always sets it, so it cannot be switched off.
+    auth_db: Path | None = None
+    dashboard_url: str = "http://127.0.0.1:8501"
 
     def __post_init__(self):
         if self.mode not in MODES:
@@ -123,6 +133,10 @@ class Settings:
             if host not in allowed and host not in ("0.0.0.0", "::"):
                 allowed.append(host)
         overrides["allowed_hosts"] = tuple(allowed)
+        overrides["auth_db"] = Path(env.get("SENTINELAI_AUTH_DB") or AUTH_DB)
+        overrides["dashboard_url"] = env.get("SENTINELAI_DASHBOARD_URL", "http://127.0.0.1:8501").rstrip("/")
+        if mode == "live" and env.get("SENTINELAI_RUNS_DIR"):
+            overrides["runs_dir"] = Path(env["SENTINELAI_RUNS_DIR"])
         return cls.for_mode(mode, **overrides)
 
 
@@ -217,3 +231,10 @@ def load_flow_ids(flows_csv: Path | None) -> set[str] | None:
                 raise ValueError(f"{path.name} has no flow_id column")
             flow_ids.update(row["flow_id"] for row in reader if row.get("flow_id"))
     return flow_ids
+
+
+def build_id() -> str:
+    """Changes when a program or page file changes. A running server keeps the one it started with."""
+    package = Path(__file__).resolve().parents[1]
+    files = [p for p in package.rglob("*") if p.suffix in (".py", ".js", ".css", ".html")]
+    return f"{len(files)}-{max(p.stat().st_mtime_ns for p in files)}"

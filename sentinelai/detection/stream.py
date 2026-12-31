@@ -27,7 +27,7 @@ import numpy as np
 from sentinelai.data.features import FlowFeatureExtractor, iso_utc
 from sentinelai.detection.adaptive import AdaptivePolicy, AdaptiveRuleThresholds, ThresholdStore
 from sentinelai.detection.agent import _check_threshold, alert_id_for_flow, build_flow_alert, load_model_bundle
-from sentinelai.detection.rules import RULE_DEFINITIONS, rule_thresholds
+from sentinelai.detection.rules import RULE_DEFINITIONS, detect_rule_hits, rule_thresholds
 
 RULE_FEATURES = [d["feature"] for d in RULE_DEFINITIONS.values()]
 ID_FIELDS = ("flow_id", "network", "src_ip", "dst_ip", "src_port")
@@ -38,10 +38,11 @@ def _now_iso() -> str:
 
 
 class StreamResult:
-    __slots__ = ("rows", "scores", "alerts", "flagged")
+    __slots__ = ("rows", "scores", "alerts", "flagged", "hits", "scored_wall")
 
-    def __init__(self, rows, scores, alerts, flagged):
+    def __init__(self, rows, scores, alerts, flagged, hits=(), scored_wall=None):
         self.rows, self.scores, self.alerts, self.flagged = rows, scores, alerts, flagged
+        self.hits, self.scored_wall = hits, scored_wall      # the rules each flow met, and when scoring was done
 
 
 class StreamingDetectionAgent:
@@ -140,16 +141,17 @@ class StreamingDetectionAgent:
         scored_wall = time.time()
         starts = iso_utc([f["start_ms"] for f in flows])
         ends = iso_utc([f["end_ms"] for f in flows])
-        alerts, flagged_all, timing_rows = [], [], []
+        alerts, flagged_all, hits_all, timing_rows = [], [], [], []
         created = _now_iso()
         for k, (flow, row) in enumerate(zip(flows, rows)):
             t = float(flow["start_ms"]) / 1000.0
             values = {f: row[f] for f in RULE_FEATURES}
             thresholds, rules_block = self._rules_for(flow["network"], t, values)
-            hits = [r for r, d in RULE_DEFINITIONS.items() if float(row[d["feature"]]) >= thresholds[r]]
+            hits = detect_rule_hits(row, thresholds)
             rf_flag = bool(scores[k] >= self.threshold)
             flagged = (rf_flag or bool(hits)) if self.decision_policy == "or" else (rf_flag and bool(hits))
             flagged_all.append(flagged)
+            hits_all.append(hits)
             if self.adaptive:
                 self.learner(flow["network"]).observe(t, flow["src_ip"], values, flagged)
             if not flagged:
@@ -177,7 +179,7 @@ class StreamingDetectionAgent:
                 self._recent.popitem(last=False)
         self.flows_seen += len(flows)
         self.alerts_written += len(alerts)
-        return StreamResult(rows, scores, alerts, flagged_all)
+        return StreamResult(rows, scores, alerts, flagged_all, hits_all, scored_wall)
 
 
 __all__ = ["StreamingDetectionAgent", "StreamResult", "alert_id_for_flow"]

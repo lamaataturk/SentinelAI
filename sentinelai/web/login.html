@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · SentinelAI</title>
+<link rel="icon" href="/static/shield.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/base.css">
+<link rel="stylesheet" href="/static/login.css">
+</head>
+<body>
+<canvas id="field" aria-hidden="true"></canvas>
+<main class="stage" id="stage">
+  <section class="brand">
+    <div class="title"><img src="/static/shield.svg" alt="" width="44" height="51"><div><h1>SentinelAI</h1><p>Intelligent Detection. Autonomous Response.</p></div></div>
+    <div class="team" id="team" aria-hidden="true"></div>
+    <ul class="names"><li class="detection">Detection</li><li class="investigation">Investigation</li><li class="response">Response</li><li class="reporting">Reporting</li></ul>
+  </section>
+  <section class="card" id="card">
+    <form id="form" novalidate>
+      <h2 id="heading"></h2>
+      <p class="hint" id="hint"></p>
+      <div data-in="register setup"><label for="full_name">Name</label><input id="full_name" autocomplete="name" maxlength="80"></div>
+      <div data-in="signin register forgot setup"><label for="who" id="who-label">Email</label><input id="who" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="80"></div>
+      <div data-in="signin register reset setup"><label for="password" id="password-label">Password</label>
+        <div class="secret"><input id="password" type="password" maxlength="200"><button type="button" id="reveal" aria-pressed="false">Show</button></div>
+        <p class="rule" id="rule">At least 12 characters. A short sentence is easy to remember.</p></div>
+      <div class="line" data-in="signin"><label class="check" for="remember"><input id="remember" type="checkbox"> Remember me for 14 days</label><button type="button" class="text" data-go="forgot">Forgot password?</button></div>
+      <p class="problem" id="problem" role="alert"></p>
+      <button class="go" id="go" type="submit"><span id="go-text"></span><span class="spin" aria-hidden="true"></span></button>
+      <p class="switch" data-in="signin">New here? <button type="button" class="text" data-go="register">Create an account</button></p>
+      <p class="switch" data-in="register forgot reset"><button type="button" class="text" data-go="signin">Back to sign in</button></p>
+    </form>
+    <div id="done" hidden><h2 id="done-title" tabindex="-1"></h2><p class="hint" id="done-text"></p><button class="go" type="button" data-go="signin"><span>Go to sign in</span></button></div>
+  </section>
+</main>
+<script src="/static/robots.js" defer></script>
+<script src="/static/login.js" defer></script>
+</body>
+</html>

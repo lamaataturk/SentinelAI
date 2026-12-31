@@ -304,7 +304,7 @@ def _workflow_docs(u: dict, record: dict) -> list[EvidenceDoc]:
             refs=[f"incident:{u['incident_id']}"], incident_id=u["incident_id"]))
     return docs
 
-def _containment_docs(messages: list[dict], incident_id: str) -> list[EvidenceDoc]:
+def _containment_docs(messages: list[dict], incident_id: str, status: dict | None = None) -> list[EvidenceDoc]:
     """Read-only summaries of containment actions (simulated, or a real lab block) and their history."""
     from sentinelai.response.containment import action_states, copied_to_firewall
 
@@ -332,7 +332,7 @@ def _containment_docs(messages: list[dict], incident_id: str) -> list[EvidenceDo
             f"for incident {incident_id}. "
             f"Action: {latest['action']}. "
             f"Target: {target or 'none'}. "
-            f"Current status: {state['status']}. "
+            f"Current status: {(status or {}).get(action_id, state['status'])}. "
             f"Original reason: {first['reason']} "
             f"Latest event reason: {latest['reason']} "
             f"Operation history: {operations}. "
@@ -443,7 +443,8 @@ def build_corpus(messages: list[dict], *, findings: list[dict] | None = None,
                  with_workflow: bool = True, include_knowledge: bool = True,
                  include_project: bool = False, reviews: list[dict] | None = None,
                  reports: list[dict] | None = None,
-                 signal_summary: dict | None = None) -> list[EvidenceDoc]:
+                 signal_summary: dict | None = None,
+                 containment_status: dict | None = None) -> list[EvidenceDoc]:
     """All documents for one run (open incidents, latest versions), plus the project documentation
     when include_project is set (for general questions).
 
@@ -482,7 +483,7 @@ def build_corpus(messages: list[dict], *, findings: list[dict] | None = None,
             docs.append(_assessment_doc(current[iid]))
             if reviews is not None:
                 docs += _review_docs(reviews, current[iid])
-        docs += _containment_docs(by_type["ContainmentAction"], iid)
+        docs += _containment_docs(by_type["ContainmentAction"], iid, containment_status)
         if reports:
             docs += _report_docs(reports, iid)
         summary = (signal_summary or {}).get((iid, u["version"]))

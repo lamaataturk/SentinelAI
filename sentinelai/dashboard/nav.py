@@ -1,4 +1,4 @@
-"""Navigation between the five dashboard sections (and their tabs) with pre-selected items.
+"""Navigation between the dashboard sections (and their tabs) with pre-selected items.
 
 Pages and views call ``go(name, **state)`` with a historical page name ("alerts", "reports",
 "reviews" ...). The name is mapped to its section and tab, the request is stored, and the
@@ -17,15 +17,15 @@ PENDING = "_nav_pending"
 # historical page name -> (section, widget state that selects the right tab)
 ALIASES: dict[str, tuple[str, dict]] = {
     "overview": ("overview", {}),
-    "activity": ("detection", {"tab-detection": "Activity"}),
-    "alerts": ("detection", {"tab-detection": "Alerts"}),
-    "live": ("detection", {"tab-detection": "Live feed"}),
-    "findings": ("detection", {"tab-detection": "Behavioural findings (LOF)"}),
-    "incidents": ("incidents", {}),
-    "frameworks": ("incidents", {"inc-step": "Investigation", "inc-inv": "ATT&CK & Kill Chain"}),
-    "reports": ("incidents", {"inc-step": "Report"}),
-    "reviews": ("incidents", {"inc-step": "Human Review"}),
-    "assistant": ("incidents", {"inc-step": "Ask SentinelAI"}),
+    "activity": ("incidents", {"tab-incidents": "Detection activity"}),
+    "alerts": ("incidents", {"tab-incidents": "Alerts"}),
+    "live": ("monitor", {}),
+    "findings": ("incidents", {"tab-incidents": "Behavioural findings"}),
+    "incidents": ("incidents", {"tab-incidents": "Incidents"}),
+    "frameworks": ("incidents", {"tab-incidents": "Incidents", "inc-step": "Investigation", "inc-inv": "ATT&CK & Kill Chain"}),
+    "reports": ("incidents", {"tab-incidents": "Incidents", "inc-step": "Report"}),
+    "reviews": ("incidents", {"tab-incidents": "Incidents", "inc-step": "Human Review"}),
+    "assistant": ("incidents", {"tab-incidents": "Incidents", "inc-step": "Ask SentinelAI"}),
     "containment": ("response", {"tab-response": "Containment actions"}),
     "approvals": ("response", {"tab-response": "Approvals"}),
     "audit": ("response", {"tab-response": "Audit history"}),

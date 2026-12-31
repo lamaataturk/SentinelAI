@@ -16,8 +16,10 @@ The totals must equal outputs/m6_three_way_comparison.csv; the script checks tha
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +36,7 @@ from sentinelai.detection.data import load_feature_tables  # noqa: E402
 from sentinelai.detection.evaluation import evaluate_predictions  # noqa: E402
 from sentinelai.detection.rules import rules_predict  # noqa: E402
 
+BEFORE = "(DNS rules on every flow, until 31 Dec 2026)"
 FORBIDDEN = set(LABEL_COLUMNS) | set(ID_COLUMNS) | {"split"}
 
 
@@ -64,10 +67,13 @@ def main(argv=None):
         p = model.predict_proba(test[columns])[:, list(model.classes_).index(1)]
         rf = (p >= bundle["threshold"]).astype(int)
         rules = np.asarray(rules_predict(test, bundle.get("rule_thresholds")), dtype=int)
+        earlier = np.asarray(rules_predict(test, bundle.get("rule_thresholds"), dns_flows_only=False), dtype=int)
         predictions[name] = rf
         predictions["Rules-only (tuned)"] = rules
         predictions[f"Hybrid OR ({name})"] = (rf | rules)
         predictions[f"Hybrid AND ({name})"] = (rf & rules)
+        if name == "RF no IP (deployed)":            # the rules as they were before the audit, for comparison
+            predictions[f"Rules-only {BEFORE}"], predictions[f"Hybrid OR {BEFORE}"] = earlier, rf | earlier
         audit[name] = {"feature_columns": columns, "threshold": bundle["threshold"],
                        "rule_thresholds": bundle.get("rule_thresholds"),
                        "forbidden_inputs_used": sorted(FORBIDDEN & set(columns)),
@@ -101,13 +107,23 @@ def main(argv=None):
     pd.DataFrame(fp).sort_values("flows", ascending=False).to_csv(out / "false_positives_by_type.csv", index=False)
     (out / "leakage_audit.json").write_text(json.dumps(audit, indent=2) + "\n")
 
+    model_path = args.models / "malak_random_forest.joblib"
+    (out / "manifest.json").write_text(json.dumps({
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "script": "scripts/evaluate_detection.py", "model_sha256": hashlib.sha256(model_path.read_bytes()).hexdigest(),
+        "deployed_policy": "Hybrid OR (RF no IP (deployed))", "threshold": audit["RF no IP (deployed)"]["threshold"],
+        "split": NETWORK_SPLIT, "test_flows": int(len(test)), "test_attacks": int(y.sum()),
+        "dataset": "AIT Netflow Data Set (recorded, simulated company networks), doi 10.5281/zenodo.13168643",
+        "note": "The test networks were never used for training or for choosing a threshold or rule."}, indent=2) + "\n",
+        encoding="utf-8")
+
     # Cross-check with the pipeline's comparison table (same models, same rows), when it was kept.
     totals = confusion[confusion["network"] == "ALL TEST"].set_index("approach")
     m6_path = args.models / "m6_three_way_comparison.csv"
     if m6_path.is_file():
         m6 = pd.read_csv(m6_path).set_index("approach")
         checks = {"RF no IP (deployed)": "RF-only (no IP inputs)", "RF with IP": "RF-only (with IP inputs)",
-                  "Rules-only (tuned)": "Rules-only (tuned on the non-test networks)"}
+                  f"Rules-only {BEFORE}": "Rules-only (tuned on the non-test networks)"}
         for ours, theirs in checks.items():
             if ours not in totals.index:
                 continue

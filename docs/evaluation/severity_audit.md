@@ -1,5 +1,7 @@
 # Severity audit: why all 133 real incidents are Low (3 Dec 2026)
 
+> Since 31 Dec 2026 a scan on which both detectors agree is Medium (`SEV-CORROBORATED-SCAN`). This page describes the policy before that; see [`audit_2026-12-31.md`](audit_2026-12-31.md).
+
 **Answer: the Response Agent applies the O-4 policy correctly (0 discrepancies in 133 incidents). Every incident is Low because the agents produce no attack stage and no strong finding from flow data alone. Nothing is lost in correlation: the real attack steps are kept together. The gap is in what flow alerts can show.**
 
 Reproduce: `python scripts/audit_incident_severity.py` (writes `outputs/evaluation/incident_severity_audit.csv`, one row per incident, and `.json`). Ground-truth labels are read only by this offline script, never by an agent. Regression tests: `tests/test_severity_audit.py`.

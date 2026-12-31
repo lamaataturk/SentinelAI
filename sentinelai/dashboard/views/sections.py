@@ -1,21 +1,24 @@
-"""The five dashboard sections. Each one reuses the existing views as tabs (only the chosen tab is
+"""The dashboard sections. Each one reuses the existing views as tabs (only the chosen tab is
 computed) and shares the same layout in Demo and Live mode; only the API behind them changes."""
 from __future__ import annotations
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from sentinelai.dashboard import theme
-from sentinelai.dashboard.views import (alerts, containment, findings, incidents, live, overview, rules,
-                                        timing)
+from sentinelai.dashboard.views import (alerts, assistant, containment, findings, incidents, live, overview, reports,
+                                        rules, timing)
 from sentinelai.dashboard.client import ApiError
-from sentinelai.dashboard.views.common import client, current_mode, fetch, system, tabs
+from sentinelai.dashboard.views.common import can, client, current_mode, fetch, system, tabs
 
 
 def _demo_reset_panel() -> None:
     """Demo Mode only: rebuild the demo database from the fixtures, for repeating the presentation."""
+    if not can("analyst"):
+        return
     with st.expander("Reset Demo Mode to its original demonstration state"):
         st.caption("Restores the original demonstration data: every undo, approval, review and generated "
-                   "report made in Demo Mode is removed. The Live and Lab databases are not touched.")
+                   "report made in Demo Mode is removed. Live data is not touched.")
         confirm = st.checkbox("I want to reset the demo data", key="demo-reset-confirm")
         if st.button("Reset Demo Mode", key="demo-reset-go", disabled=not confirm):
             try:
@@ -35,55 +38,72 @@ def overview_section() -> None:
         _demo_reset_panel()
 
 
-def detection_section() -> None:
-    sys_info = system()
-    theme.header("Detection", "What the Detection Agent flagged, the live feed, and behaviour no alert explains.")
-    theme.demo_banner(sys_info)
-    tab = tabs("tab-detection", ["Activity", "Alerts", "Live feed", "Behavioural findings (LOF)"])
-    if tab == "Activity":
-        alerts._activity(fetch("/api/stats"), fetch("/api/detection"))
-    elif tab == "Alerts":
-        alerts._alerts()
-    elif tab == "Live feed":
-        live.render(embedded=True)
-    else:
-        findings.render(embedded=True)
+def _frame(path: str) -> None:
+    """A page of the selected API in a frame. Its updates never run this script again."""
+    theme.html_block("<style>.block-container{padding:1.2rem .4rem 0 !important;max-width:none !important}</style>")
+    with st.container(key="monitor-frame"):
+        components.iframe(f"{client().base_url}{path}", height=860, scrolling=True)
+
+
+def monitor_section() -> None:
+    _frame("/monitor")
+
+
+def history_section() -> None:
+    _frame("/monitor?view=history")
+
+
+def account_section() -> None:
+    """Profile, people and roles, audit history and the Supabase connection (sentinelai/web/account.html)."""
+    _frame("/account")
 
 
 def incidents_section() -> None:
-    sys_info = system()
-    theme.header("Incidents", "One incident at a time, through every agent: detection, investigation, response, "
-                              "reporting and human review.")
-    theme.demo_banner(sys_info)
-    incidents.render(embedded=True)
+    theme.header("Incidents", "Related alerts grouped into one evolving incident, and the evidence behind it.")
+    tab = tabs("tab-incidents", ["Incidents", "Alerts", "Detection activity", "Behavioural findings"])
+    if tab == "Alerts":
+        alerts._alerts()
+    elif tab == "Detection activity":
+        alerts._activity(fetch("/api/stats"), fetch("/api/detection"))
+    elif tab == "Behavioural findings":
+        findings.render(embedded=True)
+    else:
+        incidents.render(embedded=True)
 
 
 def response_section() -> None:
-    sys_info = system()
-    theme.header("Response & Control",
-                 "Approve or undo each action. " + fetch("/api/containment")["note"])
-    theme.demo_banner(sys_info)
-    tab = tabs("tab-response", ["Containment actions", "Approvals", "Mock firewall & blocklist", "Audit history"])
+    data = fetch("/api/containment")
+    theme.header("Response Center", "What the Response Agent did, and what is waiting for you.")
+    theme.run_state(data["run_state"])
+    tab = tabs("tab-response", ["Containment actions", "Approvals", "Firewall & blocklist", "Audit history"])
     if tab == "Approvals":
         containment.approvals()
-    elif tab == "Mock firewall & blocklist":
-        st.caption(fetch("/api/containment")["note"])
-        containment.enforcement(fetch("/api/containment"))
+    elif tab == "Firewall & blocklist":
+        st.caption(data["note"])
+        containment.enforcement(data)
     elif tab == "Audit history":
         containment.audit_history()
     else:
         containment.render(embedded=True, show_enforcement=False)
 
 
+def reports_section() -> None:
+    theme.header("Reports", "Written by the Reporting Agent. Every statement cites stored evidence.")
+    reports.render(embedded=True)
+
+
 def system_section() -> None:
     sys_info = system()
-    theme.header("System & Performance", "Adaptive detection rules, stage timings and how well each agent performs.")
-    theme.demo_banner(sys_info)
-    tab = tabs("tab-system", ["Adaptive rules", "Timing", "Agent performance"])
-    if tab == "Adaptive rules":
+    theme.header("System", "Timings, detection rules and how well each agent performs.")
+    tab = tabs("tab-system", ["Model evaluation", "Agent performance", "Timing", "Adaptive rules", "Raw feed"])
+    if tab == "Model evaluation":
+        alerts.held_out()
+    elif tab == "Adaptive rules":
         rules.render(embedded=True)
     elif tab == "Timing":
         timing.render(embedded=True)
+    elif tab == "Raw feed":
+        live.render(embedded=True)
     else:
         _performance(sys_info)
 
@@ -103,5 +123,15 @@ def _performance(sys_info: dict) -> None:
         ("Pipeline time", " · ".join(f"{k.replace('_s', '').replace('_', ' ')} {v} s" for k, v in timing_s.items())
          or "Not available"),
     ])
-    theme.section("Detection Agent evaluation (ground truth)")
-    alerts._evaluation()
+    theme.section("AI analyst assistant")
+    status, error = assistant.assistant_status()
+    if error or not status["installed"]:
+        theme.kv([("Status", error or "Not installed (optional): python -m pip install -r requirements-rag.txt")])
+    else:
+        theme.kv([("Answers", f"Written answers by {status['model']}, checked against the evidence" if status["llm_configured"] else
+                   "Evidence extracts. Written answers are optional and need a language model key."),
+                  ("Turn on written answers", "Configured" if status["llm_configured"] else
+                   "Put GROQ_API_KEY=your-key in the file .env in the project folder and restart. The file is never committed.")])
+    if sys_info.get("is_demo_data"):
+        with st.expander("How an evaluation is computed, on the 32 invented demo flows"):
+            alerts._evaluation()

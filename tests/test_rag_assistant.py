@@ -235,3 +235,23 @@ def test_api_general_question_and_retrieval_errors_are_reported(run, tmp_path, m
     monkeypatch.setattr(app.state.service._assistant().retriever, "retrieve", broken)
     failed = client.post("/api/assistant/ask", json={"incident_id": INC, "question": "Which hosts?"})
     assert failed.status_code == 503 and "retrieval failed" in failed.json()["detail"].lower()
+
+
+# ---------------------------------------------------------------------- audit of 31 Dec 2026
+@pytest.mark.parametrize("question, kinds", [
+    ("What happened in this session?", {"run", "incident"}), ("How many incidents are there?", {"run"}),
+    ("Why is the severity what it is?", {"assessment"}), ("Is this dangerous?", {"assessment"}),
+    ("Which devices are involved?", {"incident"}), ("Who is the attacker?", {"incident"}),
+    ("Which alerts came from the forest?", {"alert_group"}), ("How do the agents work together?", {"project"})])
+def test_everyday_questions_get_the_evidence_they_ask_for_first(run, question, kinds):
+    """Project documentation used to be the first passage for most questions about the user's own session."""
+    messages, _ = run
+    first = _assistant(messages, include_project=True).ask(question)["sources"][0]
+    assert first["kind"] in kinds
+
+
+def test_extracts_are_whole_sentences_that_match_the_question():
+    from sentinelai.assistant.assistant import best_sentences
+    text = "Incident inc-1 has 40 alerts. " + "Something unrelated is written here. " * 12 + "The firewall rule blocks 10.0.1.5."
+    out = best_sentences("Which address does the firewall block?", text, limit=160)
+    assert out.startswith("Incident inc-1") and out.endswith("The firewall rule blocks 10.0.1.5.") and out.count("unrelated") <= 1
