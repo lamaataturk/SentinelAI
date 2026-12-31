@@ -1,0 +1,4 @@
+network,policy,flows,attack_flows,tp,fp,fn,precision,recall,f1,threshold_versions,final_thresholds,seconds
+wardbeck,fixed,390224,20175,19550,53296,625,0.2684,0.969,0.4203,1,R-DNS-LARGE-QUERY=450; R-DNS-VOLUME-HIGH=1000; R-MANY-PORTS-5MIN=10,22.7
+wardbeck,adaptive_default,390224,20175,19550,76661,625,0.2032,0.969,0.336,9,R-DNS-LARGE-QUERY=350; R-DNS-VOLUME-HIGH=410; R-MANY-PORTS-5MIN=5,39.6
+wardbeck,adaptive_tuned_floor,390224,20175,19550,53296,625,0.2684,0.969,0.4203,1,R-DNS-LARGE-QUERY=450; R-DNS-VOLUME-HIGH=1000; R-MANY-PORTS-5MIN=10,47.9
