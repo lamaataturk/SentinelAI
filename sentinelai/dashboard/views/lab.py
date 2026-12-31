@@ -77,7 +77,7 @@ def _result(run: dict) -> None:
                                         "Operation": c["operation"], "Incident": c["incident_id"],
                                         "Action ID": c["action_id"]} for c in res["containment"]]),
                          hide_index=True)
-            st.button("Open Response & Control", key=f"lab-resp-{run['run_id']}", on_click=nav.go,
+            st.button("Open Response Center", key=f"lab-resp-{run['run_id']}", on_click=nav.go,
                       args=("containment",))
         if res["reports"]:
             st.button("Open the report", key=f"lab-rep-{run['run_id']}", on_click=nav.go, args=("reports",),

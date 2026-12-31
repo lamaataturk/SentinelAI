@@ -1,0 +1,140 @@
+{
+  "dataset": "FOX, recorded AIT Netflow, 18 Jan 2022 10:45 to 13:29 UTC (held-out test network)",
+  "model": "malak_random_forest.joblib, unchanged",
+  "before": {
+    "flows": 64643,
+    "attack_flows": 56505,
+    "alerts": 52478,
+    "bursts": 19,
+    "metrics": {
+      "precision": 0.9919394794008918,
+      "recall": 0.9212459074418193,
+      "f1": 0.9552866043327859,
+      "false_positive_rate": 0.05197837306463505,
+      "accuracy": 0.9246167411784725,
+      "tn": 7715,
+      "fp": 423,
+      "fn": 4450,
+      "tp": 52055
+    },
+    "missed_by_type": {
+      "dirb_scan": 4298,
+      "host_discover_dmz": 88,
+      "online_cracking": 46,
+      "service_scan": 18
+    },
+    "false_positives_by_type": {
+      "HTTPS": 206,
+      "browsing/update": 98,
+      "benign DNS": 89,
+      "SSH": 8,
+      "QUIC": 8
+    },
+    "incidents": [
+      {
+        "incident_id": "inc-fox-01b3c38ac048",
+        "alerts": 52475,
+        "duplicates": 0,
+        "attack_share": 0.992,
+        "sources": 4,
+        "severity": "Low",
+        "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+        "techniques": [
+          "T1048 (weak)",
+          "T1595 (weak)"
+        ],
+        "true_steps": {
+          "host_discover_local": 32788,
+          "service_scan": 13883,
+          "dirb_scan": 3961,
+          "dns_brute_force_start": 1192,
+          "HTTPS": 206,
+          "wpscan": 128
+        }
+      },
+      {
+        "incident_id": "inc-fox-6f5c98df51ac",
+        "alerts": 3,
+        "duplicates": 0,
+        "attack_share": 0.0,
+        "sources": 1,
+        "severity": "Low",
+        "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+        "techniques": [
+          "T1048 (weak)"
+        ],
+        "true_steps": {
+          "systemd-resolver (local)": 3
+        }
+      }
+    ]
+  },
+  "after": {
+    "flows": 64643,
+    "attack_flows": 56505,
+    "alerts": 52236,
+    "bursts": 20,
+    "metrics": {
+      "precision": 0.996305230109503,
+      "recall": 0.9210335368551456,
+      "f1": 0.9571918595561931,
+      "false_positive_rate": 0.023715900712705823,
+      "accuracy": 0.9279891094163328,
+      "tn": 7945,
+      "fp": 193,
+      "fn": 4462,
+      "tp": 52043
+    },
+    "missed_by_type": {
+      "dirb_scan": 4298,
+      "host_discover_dmz": 88,
+      "online_cracking": 58,
+      "service_scan": 18
+    },
+    "false_positives_by_type": {
+      "benign DNS": 89,
+      "browsing/update": 84,
+      "SSH": 8,
+      "QUIC": 6,
+      "systemd-resolver (local)": 3
+    },
+    "incidents": [
+      {
+        "incident_id": "inc-fox-01b3c38ac048",
+        "alerts": 52233,
+        "duplicates": 0,
+        "attack_share": 0.9964,
+        "sources": 4,
+        "severity": "Medium",
+        "policy_rule_id": "SEV-CORROBORATED-SCAN",
+        "techniques": [
+          "T1048 (weak)",
+          "T1595 (weak)"
+        ],
+        "true_steps": {
+          "host_discover_local": 32788,
+          "service_scan": 13883,
+          "dirb_scan": 3961,
+          "dns_brute_force_start": 1192,
+          "wpscan": 128,
+          "benign DNS": 89
+        }
+      },
+      {
+        "incident_id": "inc-fox-6f5c98df51ac",
+        "alerts": 3,
+        "duplicates": 0,
+        "attack_share": 0.0,
+        "sources": 1,
+        "severity": "Low",
+        "policy_rule_id": "SEV-LIMITED-EVIDENCE",
+        "techniques": [
+          "T1048 (weak)"
+        ],
+        "true_steps": {
+          "systemd-resolver (local)": 3
+        }
+      }
+    ]
+  }
+}

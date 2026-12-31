@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Monitor · SentinelAI</title>
+<link rel="icon" href="/static/shield.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/base.css">
+<link rel="stylesheet" href="/static/monitor.css">
+</head>
+<body>
+<header class="top">
+  <img class="mark" src="/static/shield.svg" alt="" width="26" height="30">
+  <h1 id="mode">SentinelAI</h1>
+  <nav class="tabs" aria-label="View"><button id="t-live" type="button">Live now</button><button id="t-history" type="button">Attack history</button></nav>
+  <span class="tag" id="source"></span>
+  <span class="tag" id="enforcement"></span>
+  <span class="grow"></span>
+  <time id="clock"></time>
+  <div class="tools">
+    <button id="b-stop" type="button" class="danger" hidden>Stop monitoring</button>
+    <button id="b-replay" type="button">Replay</button>
+    <details class="more"><summary>Options</summary><div>
+      <button id="b-sound" type="button" aria-pressed="false">Sound off</button>
+      <button id="b-motion" type="button" aria-pressed="true">Motion on</button>
+      <button id="b-clear" type="button" title="Start the counters at zero. Nothing is deleted.">Clear counters</button>
+    </div></details>
+    <button id="b-present" type="button" class="primary">Present</button>
+  </div>
+</header>
+<div class="notice" id="notice" role="status" hidden></div>
+
+<div id="session">
+  <section class="state" aria-label="Status">
+    <div class="capture"><i id="lamp"></i><div><b id="capture"></b><span id="capture-note"></span></div></div>
+    <dl id="facts"></dl>
+  </section>
+  <section class="numbers" id="numbers" aria-label="Statistics"></section>
+  <section class="guide" id="guide" aria-live="off"><div id="guide-bot" aria-hidden="true"></div><p id="guide-text"></p><button id="guide-more" type="button" hidden>Why did this happen?</button></section>
+  <main class="grid" id="grid">
+    <section class="panel net" aria-label="Network">
+      <div class="head"><h2>Observed network</h2>
+        <ul class="key"><li class="normal">Normal</li><li class="suspicious">Suspicious</li><li class="threat">Active threat</li><li class="contained">Contained</li><li class="inactive">Inactive</li></ul></div>
+      <svg id="net" role="group" aria-label="Observed devices"></svg>
+      <p class="quiet" id="net-empty" hidden></p>
+    </section>
+    <section class="panel resp" aria-label="Automatic response">
+      <div class="head"><h2>Automatic response</h2><span class="tag" id="resp-tag" hidden></span></div>
+      <div id="response"></div>
+    </section>
+    <div class="side">
+      <section class="panel inc" aria-label="Incidents"><div class="head"><h2>Incidents</h2></div><div id="incidents"></div></section>
+      <section class="panel log" aria-label="Agent messages"><div class="head"><h2>Agent messages</h2></div><ol id="log"></ol></section>
+    </div>
+  </main>
+  <section class="start" id="start" hidden></section>
+  <section class="team" id="team" aria-label="Your team of agents"></section>
+</div>
+<section id="history" hidden aria-label="Attack history"></section>
+
+<aside class="drawer" id="drawer" aria-label="Details" hidden>
+  <div class="drawer-head"><h2 id="d-title" tabindex="-1"></h2><button id="d-close" type="button">Close</button></div>
+  <div id="d-body"></div>
+</aside>
+<div class="toasts" id="toasts" role="log" aria-live="polite" aria-label="Alerts"></div>
+<script src="/static/robots.js" defer></script>
+<script src="/static/monitor.js" defer></script>
+</body>
+</html>

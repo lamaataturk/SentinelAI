@@ -7,6 +7,7 @@ and assessments. Nothing here reads labels or writes to the run database.
 Document kinds
 * ``incident``     one per open incident version: time span, hosts, techniques and their
                    support, Kill Chain hypotheses, link summary, uncertainty notes
+* ``history``      how a repeatedly updated incident changed: its earlier versions in shared memory
 * ``alert_group``  alerts of one incident grouped by (alert type, source host): counts,
                    time span, detectors, scores, ports, example alert IDs. Grouping keeps
                    the corpus small (an incident can hold 100,000 alerts).
@@ -39,6 +40,7 @@ from pathlib import Path
 FRAMEWORKS = Path(__file__).resolve().parents[1] / "frameworks"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MAX_EXAMPLE_REFS = 5
+MAX_HISTORY = 12                 # version changes listed per incident
 # The project's own documentation that general questions are answered from (knowledge, not evidence).
 PROJECT_DOCS = ["README.md", "docs/FINAL_SYSTEM_ARCHITECTURE.md", "docs/architecture.md", "docs/user_guide.md",
                 "docs/FINAL_LIMITATIONS_AND_FUTURE_WORK.md", "docs/FINAL_RESEARCH_REPORT.md",
@@ -206,6 +208,27 @@ def _incident_doc(u: dict, alerts: list[dict]) -> EvidenceDoc:
                        stages=[s["stage"] for s in u["stage_hypotheses"]])
 
 
+def _history_doc(versions: list[dict], assessments: dict[tuple, dict]) -> EvidenceDoc:
+    """Earlier versions of one incident, oldest first (first, then changes, then latest)."""
+    versions = sorted(versions, key=lambda u: u["version"])
+    iid, lines, previous = versions[0]["incident_id"], [], None
+    for u in versions:
+        s = assessments.get((iid, u["version"]))
+        state = (sorted(t["technique_id"] for t in u["candidate_techniques"]),
+                 len(u["entities"].get("ips", [])), s["severity"] if s else None, u["status"])
+        if state != previous or u is versions[-1]:
+            lines.append(f"version {u['version']} ({u['created_at']}): {len(u['alert_ids']):,} alerts, "
+                         f"{state[1]} IP addresses, techniques {', '.join(state[0]) or 'none'}, "
+                         f"severity {state[2] or 'not assessed'}, status {state[3]}")
+        previous = state
+    shown = lines if len(lines) <= MAX_HISTORY else lines[:MAX_HISTORY - 1] + lines[-1:]
+    text = (f"History of incident {iid}: {len(versions)} versions in shared memory. A new version means that new "
+            "evidence arrived. Versions where the techniques, IP addresses, severity or status changed, and the "
+            f"latest: {'; '.join(shown)}."
+            + (f" {len(lines) - len(shown)} further changes are not listed." if len(lines) > len(shown) else ""))
+    return EvidenceDoc(doc_id=f"history:{iid}", kind="history", text=text, refs=[f"incident:{iid}"], incident_id=iid)
+
+
 def _alert_group_docs(u: dict, alerts: list[dict]) -> list[EvidenceDoc]:
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for a in alerts:
@@ -281,9 +304,9 @@ def _workflow_docs(u: dict, record: dict) -> list[EvidenceDoc]:
             refs=[f"incident:{u['incident_id']}"], incident_id=u["incident_id"]))
     return docs
 
-def _containment_docs(messages: list[dict], incident_id: str) -> list[EvidenceDoc]:
-    """Read-only summaries of simulated containment actions and their history."""
-    from sentinelai.response.containment import action_states
+def _containment_docs(messages: list[dict], incident_id: str, status: dict | None = None) -> list[EvidenceDoc]:
+    """Read-only summaries of containment actions (simulated, or a real lab block) and their history."""
+    from sentinelai.response.containment import action_states, copied_to_firewall
 
     relevant = [
         m for m in messages
@@ -303,17 +326,20 @@ def _containment_docs(messages: list[dict], incident_id: str) -> list[EvidenceDo
             for m in history
         )
 
+        real = copied_to_firewall(first)
         text = (
-            f"Simulated containment action {action_id} "
+            f"{'Containment' if real else 'Simulated containment'} action {action_id} "
             f"for incident {incident_id}. "
             f"Action: {latest['action']}. "
             f"Target: {target or 'none'}. "
-            f"Current status: {state['status']}. "
+            f"Current status: {(status or {}).get(action_id, state['status'])}. "
             f"Original reason: {first['reason']} "
             f"Latest event reason: {latest['reason']} "
             f"Operation history: {operations}. "
             f"Latest analyst: {latest.get('analyst') or 'none'}. "
-            "This action is simulated. No real network was modified."
+            + ("In this live lab run, run_capture.py copies this block to the capture laptop's own firewall and "
+               "removes it after an undo or when the capture ends." if real else
+               "This action is simulated. No real network was modified.")
         )
 
         docs.append(EvidenceDoc(
@@ -417,7 +443,8 @@ def build_corpus(messages: list[dict], *, findings: list[dict] | None = None,
                  with_workflow: bool = True, include_knowledge: bool = True,
                  include_project: bool = False, reviews: list[dict] | None = None,
                  reports: list[dict] | None = None,
-                 signal_summary: dict | None = None) -> list[EvidenceDoc]:
+                 signal_summary: dict | None = None,
+                 containment_status: dict | None = None) -> list[EvidenceDoc]:
     """All documents for one run (open incidents, latest versions), plus the project documentation
     when include_project is set (for general questions).
 
@@ -429,6 +456,10 @@ def build_corpus(messages: list[dict], *, findings: list[dict] | None = None,
         by_type[m["message_type"]].append(m)
     alerts = {a["message_id"]: a for a in by_type["Alert"]}
     latest = _latest(by_type["IncidentUpdate"])
+    versions = defaultdict(list)
+    for u in by_type["IncidentUpdate"]:
+        versions[u["incident_id"]].append(u)
+    assessed = {(s["incident_id"], s["incident_version"]): s for s in by_type["Assessment"]}
     current = {}
     for s in by_type["Assessment"]:
         u = latest.get(s["incident_id"])
@@ -444,13 +475,15 @@ def build_corpus(messages: list[dict], *, findings: list[dict] | None = None,
             continue
         members = [alerts[a] for a in u["alert_ids"] if a in alerts]
         docs.append(_incident_doc(u, members))
+        if len(versions[iid]) > 1:
+            docs.append(_history_doc(versions[iid], assessed))
         docs += _alert_group_docs(u, members)
         
         if iid in current:
             docs.append(_assessment_doc(current[iid]))
             if reviews is not None:
                 docs += _review_docs(reviews, current[iid])
-        docs += _containment_docs(by_type["ContainmentAction"], iid)
+        docs += _containment_docs(by_type["ContainmentAction"], iid, containment_status)
         if reports:
             docs += _report_docs(reports, iid)
         summary = (signal_summary or {}).get((iid, u["version"]))

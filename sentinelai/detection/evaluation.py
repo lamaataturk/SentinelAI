@@ -26,3 +26,20 @@ def choose_threshold(y_true, probabilities, candidates=None):
         rows.append({"threshold":float(t),**m})
     rows.sort(key=lambda r:(r["f1"],r["precision"],r["threshold"]),reverse=True)
     return rows[0]["threshold"], rows
+
+
+def weighted_scores(tn, fp, fn, tp):
+    """F-beta and support-weighted F1 from the four confusion counts.
+
+    * f2 / f0_5: F-beta of the attack class. beta = 2 counts recall as twice as important as
+      precision; beta = 0.5 the opposite. beta = 1 is the ordinary F1.
+    * f1_weighted: the F1 of each class (normal and attack) averaged by its number of flows, as in
+      scikit-learn's average="weighted". Normal traffic dominates it, so it is always high here.
+    """
+    def f_beta(tp_, fp_, fn_, beta):
+        b2=beta*beta; d=(1+b2)*tp_+b2*fn_+fp_
+        return float((1+b2)*tp_/d) if d else 0.0
+    attack,normal=tp+fn,tn+fp
+    total=attack+normal
+    return {"f2":f_beta(tp,fp,fn,2.0),"f0_5":f_beta(tp,fp,fn,0.5),
+            "f1_weighted":(attack*f_beta(tp,fp,fn,1.0)+normal*f_beta(tn,fn,fp,1.0))/total if total else 0.0}

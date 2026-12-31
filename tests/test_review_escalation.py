@@ -20,6 +20,16 @@ REF = "raw_log:test/dns-server/query.log#1"
 STAGE_REF = "raw_log:test/egress-proxy.log#1"
 
 
+@pytest.fixture(scope="module", autouse=True)
+def only_the_incident_decides():
+    """The synthetic run also holds a corroborated scan, which alone gives Medium. These tests are about what reviewed
+    evidence adds to a Low incident, so the scan rule is out of reach here."""
+    from sentinelai.response import response_agent
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(response_agent, "CORROBORATED_TARGETS", 10**9)
+        yield
+
+
 @pytest.fixture(scope="module")
 def live_run(tmp_path_factory):
     """A finished synthetic live run: one Low incident with weak T1048 from the DNS rules."""

@@ -12,13 +12,15 @@ what those contain, and missing inputs are reported as not available rather than
 """
 from __future__ import annotations
 
-import gzip
 import csv
+import gzip
+import hashlib
 import json
 import os
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -80,6 +82,13 @@ class Insights:
                       else status.get("dispatcher_errors"),
                       "timing": {k: data[k] for k in ("wall_s", "detection_busy_s", "dispatcher_busy_s")
                                  if isinstance(data.get(k), (int, float))} or None}
+        if summary is None and source is None and stream is None:      # scripts/run_capture.py
+            status = json.loads(self.service.meta("live_status") or "null") or {}
+            if status.get("source_kind") == "capture":
+                stream = {"flows": max(status.get("flows_processed") or 0, len(self.service.captured_flows())), "features": None,
+                          "model": (status.get("context") or {}).get("detection"),
+                          "dispatcher": status.get("dispatcher"), "dispatcher_errors": status.get("dispatcher_errors"),
+                          "timing": None}
         newest = oldest = None
         conn = connect_readonly(db)
         if conn is not None:
@@ -100,6 +109,7 @@ class Insights:
             "first_message_at": oldest,
             "last_message_at": newest,
             "summary_available": summary is not None,
+            "source": self.service.run_state()["source"],
             "flows_processed": (summary or source or stream or {}).get("flows"),
             "features_file": (summary or source or stream or {}).get("features"),
             "model_file": (summary or source or stream or {}).get("model"),
@@ -135,6 +145,10 @@ class Insights:
         if self.service.settings.mode == "lab":
             from sentinelai.lab.runner import lab_flow
             return lab_flow(self.service.settings.db_path, flow_id)
+        if self.service.settings.mode == "live":      # a real capture keeps its own flows
+            found = next((f for f in self.service.captured_flows() if f["flow_id"] == flow_id), None)
+            if found is not None:
+                return {k: v for k, v in found.items() if k != "seq"}
         source = self.service.settings.flows_csv
         if source is not None and Path(source).is_file():
             network = "__file__"                      # one configured file holds every flow
@@ -215,29 +229,61 @@ class Insights:
 
     # ------------------------------------------------------------------ evaluation
     def evaluation(self) -> dict:
-        d = EVALUATION_DIR
+        """held_out: the trained model on the five unseen recorded networks, the same in every mode.
+        The other keys are this mode's own: the fixture arithmetic in Demo Mode, else the same held-out files."""
         demo = self.service.settings.mode == "demo"
-        if demo:      # Demo Mode: the fixture alerts scored against the fixture labels (init_demo.py)
-            d = Path(self.service.settings.db_path).parent
-        audit = d / "evaluation" / "incident_severity_audit.json"
-        decision = d / "model_families" / "decision.json"
-        out = {
-            "uses_ground_truth": True,
-            "note": "Model evaluation results from the offline evaluation scripts. They use AIT's labels; "
-                    "the agents never read labels.",
-            "comparison": _records(_read_csv(d / "m6_three_way_comparison.csv")),
-            "per_network": _records(_read_csv(d / "evaluation" / "confusion_per_network.csv")),
-            "recall_per_attack": _records(_read_csv(d / "evaluation" / "recall_per_attack_type.csv")),
-            "false_positives_by_type": _records(_read_csv(d / "evaluation" / "false_positives_by_type.csv")),
-            "model_families_lono": _records(_read_csv(d / "model_families" / "lono_results.csv")),
-            "model_families_test": _records(_read_csv(d / "model_families" / "test_results.csv")),
-            "model_family_decision": json.loads(decision.read_text()) if decision.is_file() else None,
-            "severity_audit": json.loads(audit.read_text()) if audit.is_file() else None,
-        }
-        out["available"] = any(v for k, v in out.items() if k not in ("uses_ground_truth", "note"))
+        held_out = _evaluation_files(held_out_dir())
+        manifest = held_out["manifest"]
+        if manifest:
+            manifest["model_is_deployed"] = manifest.get("model_sha256") == _sha256(ROOT / "outputs" / "malak_random_forest.joblib")
+        note = ("Model evaluation results from the offline evaluation scripts. They use AIT's labels; "
+                "the agents never read labels.")
+        # Demo Mode: the fixture alerts scored against the fixture labels (init_demo.py)
+        out = _evaluation_files(Path(self.service.settings.db_path).parent) if demo else held_out
+        out = {"uses_ground_truth": True, "note": note, **out}
+        out["available"] = any(v for k, v in out.items() if k not in ("uses_ground_truth", "note", "manifest"))
         out["demonstration"] = demo
+        out["held_out"] = held_out
         if demo:
             out["note"] = ("DEMONSTRATION: the hand-written fixture alerts scored against the labels of the 32 "
                            "invented fixture flows. It shows how the evaluation is computed; it is NOT the trained "
-                           "Random Forest's performance (Live mode shows that). The agents never read labels.")
+                           "Random Forest's performance (held_out has that). The agents never read labels.")
         return out
+
+
+def held_out_dir() -> Path:
+    """outputs/ (never committed) when it holds an evaluation, else the one kept with the project documentation."""
+    if (EVALUATION_DIR / "evaluation" / "confusion_per_network.csv").is_file() or "SENTINELAI_EVALUATION_DIR" in os.environ:
+        return EVALUATION_DIR
+    return ROOT / "docs" / "evaluation" / "held_out"
+
+
+@lru_cache(maxsize=4)
+def _digest(path: str, _changed: int) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _sha256(path: Path) -> str | None:
+    return _digest(str(path), path.stat().st_mtime_ns) if path.is_file() else None
+
+
+def _evaluation_files(d: Path) -> dict:
+    def load(path: Path):
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    return {
+        "comparison": _records(_read_csv(d / "m6_three_way_comparison.csv")),
+        "per_network": _records(_read_csv(d / "evaluation" / "confusion_per_network.csv")),
+        "recall_per_attack": _records(_read_csv(d / "evaluation" / "recall_per_attack_type.csv")),
+        "false_positives_by_type": _records(_read_csv(d / "evaluation" / "false_positives_by_type.csv")),
+        "model_families_lono": _records(_read_csv(d / "model_families" / "lono_results.csv")),
+        "model_families_test": _records(_read_csv(d / "model_families" / "test_results.csv")),
+        "model_family_decision": load(d / "model_families" / "decision.json"),
+        "fusion_selection": _records(_read_csv(d / "fusion" / "selection.csv")),
+        "fusion_test": _records(_read_csv(d / "fusion" / "test_results.csv")),
+        "train_validation_test": _records(_read_csv(d / "fusion" / "train_validation_test.csv")),
+        "roc_points": _records(_read_csv(d / "fusion" / "roc_points.csv")),
+        "auc": _records(_read_csv(d / "fusion" / "auc.csv")),
+        "severity_audit": load(d / "evaluation" / "incident_severity_audit.json"),
+        "fox_replay": load(d / "evaluation" / "fox_replay.json"),
+        "manifest": load(d / "evaluation" / "manifest.json"),
+    }

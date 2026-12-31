@@ -1,6 +1,7 @@
 
 from pathlib import Path
 import re
+from datetime import datetime, timezone
 
 from sentinelai.contracts.messages import validate_message
 from sentinelai.reporting import summary
@@ -143,13 +144,19 @@ class ReportingAgent:
 
     @staticmethod
     def _containment_section(memory, incident_id):
-        """Section 12 (only when the Response Agent acted): the simulated containment report."""
-        text = containment_report(memory, incident_id)
+        """Section 12 (only when the Response Agent acted): the containment report."""
+        from sentinelai.response.lab_firewall import firewall_state
+
+        db_path = getattr(memory, "db_path", None)
+        text = containment_report(memory, incident_id, firewall_state(db_path) if db_path else None)
         if not text:
             return ""
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         body = text.split("\n", 1)[1]           # drop the stand-alone title
         body = body.replace("\n## ", "\n### ")
-        return "\n## 12. Containment Actions (simulated)\n" + body
+        simulated = " (simulated)" if "Actions taken (simulated)" in body else ""   # not after a real lab block
+        return (f"\n## 12. Containment Actions{simulated}\n\n"
+                f"Status when this report was written ({now}). The Response Center shows the current status.\n" + body)
 
     def generate_report(
         self,

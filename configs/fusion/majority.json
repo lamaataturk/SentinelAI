@@ -1,0 +1,26 @@
+{
+  "method": "majority",
+  "rf_weight": 0.7302246717377324,
+  "rule_weights": {
+    "R-MANY-PORTS-5MIN": 0.2591721955936,
+    "R-DNS-VOLUME-HIGH": 0.0,
+    "R-DNS-LARGE-QUERY": 0.38592514661428995
+  },
+  "threshold": 0.5,
+  "intercept": 0.0,
+  "rf_threshold": 0.02,
+  "version": "sentinelai-fusion-1.0",
+  "provenance": {
+    "script": "scripts/evaluate_fusion.py",
+    "tuned_on": [
+      "russellmitchell",
+      "shaw",
+      "santos"
+    ],
+    "rule_thresholds": {
+      "R-MANY-PORTS-5MIN": 10.0,
+      "R-DNS-VOLUME-HIGH": 1000.0,
+      "R-DNS-LARGE-QUERY": 450.0
+    }
+  }
+}

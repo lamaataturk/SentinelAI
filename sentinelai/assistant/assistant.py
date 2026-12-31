@@ -43,7 +43,7 @@ Rules:
 - Never say an attack is confirmed; SentinelAI only has network flow data. Never recommend blocking, isolating, deleting or disabling anything.
 - You may describe recorded simulated containment actions, their targets, reasons, current statuses and analyst decisions when supported by cited evidence.
 - Distinguish active, waiting for confirmation and undone actions. Never describe an undone action as active.
-- Simulated containment does not modify the real network. Reporting a recorded action is not a recommendation to execute it.
+- Simulated containment does not modify the real network. Only a passage that says so describes a block copied to the capture laptop's own firewall. Reporting a recorded action is not a recommendation to execute it.
 - The current status of an action comes from its containment passage. A report is a snapshot written earlier; never attribute a status to a report unless the report passage says so.
 - Analyst decisions on recommendations come from the human review passages.
 - "Why was the incident flagged" is answered by the detectors and rules that produced its alerts; the severity policy rule (e.g. SEV-...) only sets the severity.
@@ -107,6 +107,33 @@ def _claims_confirmation(text: str) -> bool:
 def _claims_complete_incident_list(text: str) -> bool:
     """'The run contains a single incident', 'all incidents are Low' and similar."""
     return bool(_COMPLETE_LIST.search(text))
+
+
+_STOP = set("a an and are as at be been by can could did do does for from had has have how i in is it its me my of on or our "
+            "s should so that the their there this to was were what when where which who why will with would you your".split())
+
+
+def _words(text: str) -> set[str]:
+    """Lower-case word stems, roughly: "blocked", "blocks" and "block" are one word."""
+    return {re.sub(r"(?:ing|ed|es|s)$", "", w) for w in re.findall(r"[a-z0-9.]+", text.lower()) if w not in _STOP and len(w) > 1}
+
+
+def best_sentences(question: str, text: str, limit: int = 420) -> str:
+    """The sentences of a passage that share most words with the question, in their original order and unchanged.
+    The first sentence always stays, because it says what the passage is about."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?;])\s+(?=[A-Z0-9(\"'])|\n+", text) if p.strip()]
+    parts = list(dict.fromkeys(parts))              # some records repeat a sentence
+    if len(text) <= limit or len(parts) < 2:
+        return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+    wanted = _words(question)
+    ranked = sorted(range(1, len(parts)), key=lambda i: (-len(wanted & _words(parts[i])), i))
+    keep, used = {0}, len(parts[0])
+    for i in ranked:
+        if used + len(parts[i]) + 1 <= limit:
+            keep.add(i)
+            used += len(parts[i]) + 1
+    out = " ".join(parts[i] for i in sorted(keep))
+    return out if len(out) <= limit else out[:limit].rsplit(" ", 1)[0] + "…"
 
 
 def _supported(token: str, corpus_text: str) -> bool:
@@ -179,15 +206,14 @@ class AnalystAssistant:
                                  "rejected_claims": [], "sources": [], "warnings": warnings},
                                 q, incident_id, t0)
         if self.llm is None:
-            return self._finish(self._extractive(sources, warnings, "no GROQ_API_KEY on the API server (set it in the shell or in .env, then restart the API): showing the most "
-                                                 "relevant evidence instead of a written answer"), q, incident_id, t0)
+            return self._finish(self._extractive(sources, warnings, "no language model is connected", q), q, incident_id, t0)
         ctx, traced = _tracing()
         with ctx:
             try:
                 parsed = self._generate(q, sources)
             except Exception as exc:  # noqa: BLE001 - fail closed, reason reported
-                return self._finish(self._extractive(sources, warnings, f"model call failed "
-                                                     f"({type(exc).__name__}): showing evidence instead"),
+                return self._finish(self._extractive(sources, warnings, f"the language model did not answer "
+                                                     f"({type(exc).__name__})", q),
                                     q, incident_id, t0)
         result = self.verify(parsed, sources)
         result["warnings"] = warnings + result["warnings"]
@@ -257,14 +283,15 @@ class AnalystAssistant:
         return {"status": status, "answer": answer, "claims": accepted, "rejected_claims": rejected,
                 "sources": sources, "warnings": warnings}
 
-    def _extractive(self, sources: list[dict], warnings: list[str], why: str) -> dict:
-        kind = {"incident": "observed_fact", "alert_group": "observed_fact", "workflow": "observed_fact",
+    def _extractive(self, sources: list[dict], warnings: list[str], why: str, question: str = "") -> dict:
+        kind = {"incident": "observed_fact", "history": "observed_fact", "alert_group": "observed_fact",
+                "workflow": "observed_fact",
                 "assessment": "model_estimate", "technique": "reference", "stage": "reference", "playbook": "reference",
                 "project": "reference"}
-        claims = [{"text": s["text"][:400] + ("…" if len(s["text"]) > 400 else ""), "kind": kind.get(s["kind"], "observed_fact"),
+        claims = [{"text": best_sentences(question, s["text"]), "kind": kind.get(s["kind"], "observed_fact"),
                    "citations": [{"label": s["label"], "doc_id": s["doc_id"], "refs": s["refs"]}]} for s in sources[:3]]
-        return {"status": "llm_unavailable", "answer": "Most relevant stored evidence (no written answer: " + why + ").",
-                "claims": claims, "rejected_claims": [], "sources": sources, "warnings": warnings + [why]}
+        return {"status": "llm_unavailable", "answer": "This is the stored evidence that fits your question best. There is no written answer, because " + why + ".",
+                "claims": claims, "rejected_claims": [], "sources": sources, "warnings": warnings}
 
     def _finish(self, result: dict, question: str, incident_id: str | None, t0: float) -> dict:
         result.update({"question": question, "incident_id": incident_id, "model": self.model_name,

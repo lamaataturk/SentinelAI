@@ -1,0 +1,32 @@
+{
+  "RF no IP (deployed)": {
+    "feature_columns": [
+      "duration_s",
+      "bytes",
+      "packets",
+      "bytes_per_packet",
+      "dst_port",
+      "protocol",
+      "win5_conn_count",
+      "win5_distinct_dst_ports",
+      "win5_distinct_dst_hosts",
+      "win5_dns_count",
+      "win5_dns_avg_bytes"
+    ],
+    "threshold": 0.4,
+    "rule_thresholds": {
+      "R-MANY-PORTS-5MIN": 10.0,
+      "R-DNS-VOLUME-HIGH": 1000.0,
+      "R-DNS-LARGE-QUERY": 450.0
+    },
+    "forbidden_inputs_used": [],
+    "ip_inputs_used": [],
+    "test_networks_scored": [
+      "fox",
+      "harrison",
+      "wardbeck",
+      "wheeler",
+      "wilson"
+    ]
+  }
+}

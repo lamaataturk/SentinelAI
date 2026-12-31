@@ -10,6 +10,12 @@ SentinelAI is an **academic, defensive decision-support prototype**. It never ch
 
 ---
 
+## Live presentation
+
+Double-click `Start-SentinelAI.bat`. It offers to install missing packages, and the browser opens the sign-in page (the first time: the page that creates the administrator). Accounts in the cloud: [`docs/SUPABASE_SETUP.md`](docs/SUPABASE_SETUP.md). Steps, script and fallback: [`docs/PRESENTATION_GUIDE.md`](docs/PRESENTATION_GUIDE.md). How the login, Live Monitor and capture control work: [`docs/LIVE_PLATFORM.md`](docs/LIVE_PLATFORM.md). With `--respond firewall` on a lab network, the block of the one named device is real, on this laptop only.
+
+---
+
 ## Run the dashboard on real data
 
 After the live pipeline has run (`scripts/run_live_pipeline.py`, output in `outputs/final_live/<network>/`):
@@ -46,6 +52,8 @@ Flows come from `data/raw/ait/downloads/<network>_netflows.zip` (exact times) or
 Disable parts with `--no-adaptive` or `--no-containment`. Critical assets: `--asset-inventory inventory.json` (`{"fox": {"ip:192.168.x.y": "critical"}}`).
 
 Feature correlation of the 11 model features (Pearson, Spearman, label, heatmaps): `python scripts/feature_correlation.py --model outputs/malak_random_forest.joblib`, explained in `docs/evaluation/feature_correlation.md`.
+
+Weighted voting and stacking against RF OR rules, training against test results, ROC curves, class distribution and time plots: `docs/evaluation/fusion.md`. OR stays the default; `--decision-policy fusion --fusion-model configs/fusion/vote.json` uses a weighted vote instead.
 
 ## Quick start (demo with fixtures)
 
@@ -283,7 +291,7 @@ Unavailable values are shown as "not available" / "not recorded", never as 0. Se
 * Only `approved` and `rejected` are accepted.
 * The analyst must send the incident version they looked at. It must equal the assessment's version, and that must be the incident's **latest** version, otherwise the API answers `409`. Decisions about older versions stay in the history and are marked "outdated".
 * The log is append-only. Changing a decision adds a new row that points to the one it replaces. Sending the same decision and comment again adds nothing.
-* The `analyst` field is a self-reported label. **There is no authentication.**
+* Every page and API call needs a login with one of three roles (Viewer, Security Analyst, Administrator), and decisions are recorded under that name. It is plain HTTP, meant for `127.0.0.1` only.
 * Recording a decision executes nothing.
 
 ## Configuration

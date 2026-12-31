@@ -5,7 +5,7 @@ import streamlit as st
 
 from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.client import ApiError
-from sentinelai.dashboard.views.common import client, fetch, system
+from sentinelai.dashboard.views.common import can, client, fetch, system
 
 
 def _for_display(markdown: str) -> str:
@@ -20,6 +20,12 @@ def _for_display(markdown: str) -> str:
             and not nxt.lstrip().startswith(("-", "#"))
         out.append(line + "  " if plain else line)
     return "\n".join(out)
+
+
+@st.cache_data(show_spinner=False, max_entries=20)
+def _pdf(_api: str, request_id: str, _written: str) -> bytes:
+    """Built once per written report, not on every rerun of the page."""
+    return client().download(f"/api/reports/{request_id}/pdf")
 
 
 def _validation_panel(v: dict) -> None:
@@ -46,6 +52,8 @@ def _validation_panel(v: dict) -> None:
 
 
 def _generate(sys_info: dict, reports: list[dict], incident_id: str | None = None) -> None:
+    if not can("analyst"):
+        return
     current = fetch("/api/assessments", current_only="true", max_refs=30)["items"]
     if incident_id:
         current = [a for a in current if a["incident_id"] == incident_id]
@@ -123,8 +131,12 @@ def render(incident_id: str | None = None, embedded: bool = False) -> None:
         if report["generated"]:
             try:
                 data = client().download(f"/api/reports/{request_id}/download")
-                st.download_button("Download Markdown", data=data, file_name=f"{request_id}.md",
-                                   mime="text/markdown", type="primary")
+                try:
+                    st.download_button("Download PDF", data=_pdf(client().base_url, request_id, report["generated_at"]),
+                                       file_name=f"{request_id}.pdf", mime="application/pdf", type="primary")
+                except ApiError as exc:
+                    st.caption(f"PDF not available: {exc.detail}")
+                st.download_button("Download Markdown", data=data, file_name=f"{request_id}.md", mime="text/markdown")
             except ApiError as exc:
                 theme.banner(f"Download unavailable: {exc.detail}", "error")
             if report.get("has_evidence_export", True):

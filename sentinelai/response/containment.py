@@ -22,6 +22,13 @@ Catalogue (cumulative: a higher severity also takes the actions of the lower one
     Critical  isolate_host + alert_immediately      CONTAIN-CRITICAL-ISOLATE-HOST, CONTAIN-CRITICAL-PAGE
               (+ block_ip of the source, as High)
 
+Live lab only (LiveBlock, off by default; scripts/run_capture.py --respond block | firewall):
+
+    Medium+   block_ip          (scanning source)   CONTAIN-LIVE-BLOCK-SOURCE     (corroborated scan from a listed address)
+    Low       block_ip, on HOLD (repeated source)   CONTAIN-LIVE-PROPOSE-BLOCK    (LiveBlock.after alerts from a listed
+                                                                                    address on which rule and model agree;
+                                                                                    an administrator decides)
+
 Targets come from the alerts the technique cites (its evidence), so every action names
 the alerts it rests on: the scanning / exploiting source is the src_ip of the T1595 and
 T1190 alerts; the affected host is the dst_ip of T1190 / T1505.003 / T1059 / T1548.003
@@ -46,6 +53,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from sentinelai.contracts.messages import SCHEMA_VERSION, validate_message
+from sentinelai.response.response_agent import CORROBORATED_TARGETS
 
 SEVERITY_RANK = {"Low": 0, "Medium": 1, "High": 2, "Critical": 3}
 SOURCE_TECHNIQUES = ("T1595", "T1190")                       # the address the attack comes from
@@ -86,9 +94,19 @@ def action_id_for(incident_id: str, action: str, target: str | None) -> str:
 
 def undo_instructions(action: str, target: str | None, action_id: str) -> str:
     return (UNDO_TEXT[action].format(target=target) +
-            f" Dashboard: Response & Control page, action {action_id}, button Undo; "
+            f" Dashboard: Response Center page, action {action_id}, button Undo; "
             f"API: POST /api/containment/{action_id}/undo. Only simulated tables change; "
             "the real network was never touched.")
+
+
+# Reason text of a block_ip that run_capture.py --respond firewall also puts in the laptop's own firewall.
+REAL_BLOCK_TEXT = "Block {target}; run_capture.py copies this block to the capture laptop's own firewall."
+
+
+def copied_to_firewall(message: dict) -> bool:
+    """True when this automatic block is also meant for the capture laptop's own firewall."""
+    return (message["action"] == "block_ip"
+            and REAL_BLOCK_TEXT.format(target=message["target"]["value"]) in message["reason"])
 
 
 @dataclass
@@ -100,6 +118,21 @@ class PlannedAction:
     reason: str
     technique_ids: list[str] = field(default_factory=list)
     evidence_refs: list[str] = field(default_factory=list)
+    hold: bool = False
+
+
+@dataclass(frozen=True)
+class LiveBlock:
+    """Stop a source in a live lab run. Only addresses in ``targets`` (the machines the operator named) can be blocked.
+
+    Automatic only for a corroborated scan (severity Medium or more). Weaker evidence, such as large DNS messages, looks
+    the same as some legitimate traffic, so there the block is only proposed and waits for an administrator.
+    model: False for a rules-only run. There two detectors cannot agree, so every block is a proposal.
+    """
+    targets: frozenset
+    after: int = 5
+    real_firewall: bool = False
+    model: bool = True
 
 
 def _is_ip(value) -> bool:
@@ -124,13 +157,60 @@ class ContainmentEngine:
         mapping the Response Agent's severity policy uses.
     """
 
-    def __init__(self, enforcement=None, asset_inventory=None, max_targets: int = MAX_TARGETS):
+    def __init__(self, enforcement=None, asset_inventory=None, max_targets: int = MAX_TARGETS,
+                 live_block: LiveBlock | None = None):
+        self.live_block = live_block
         self.enforcement = enforcement
         self.asset_inventory = {n: dict(a) for n, a in (asset_inventory or {}).items()}
         self.max_targets = max_targets
 
     # ------------------------------------------------------------------ planning (pure)
     def plan(self, assessment: dict, incident: dict, alerts_by_id: dict) -> list[PlannedAction]:
+        planned = self._plan_by_severity(assessment, incident, alerts_by_id)
+        if self.live_block is not None:
+            done = {p.target for p in planned if p.action == "block_ip"}
+            planned += [p for p in self._plan_live_block(assessment, incident, alerts_by_id) if p.target not in done]
+        return planned
+
+    def _plan_live_block(self, assessment: dict, incident: dict, alerts_by_id: dict) -> list[PlannedAction]:
+        members = set(incident["alert_ids"])
+        named = {}                # source address -> technique -> its cited alerts that both detectors raised
+        for tech in incident["candidate_techniques"]:
+            if tech["support"] not in ("strong", "weak"):
+                continue
+            for ref in tech["evidence_refs"]:
+                alert = alerts_by_id.get(ref[6:]) if ref.startswith("alert:") and ref[6:] in members else None
+                if (alert and alert.get("src_ip") in self.live_block.targets
+                        and (alert.get("detector") == "hybrid" or not self.live_block.model)):
+                    named.setdefault(alert["src_ip"], {}).setdefault(tech["technique_id"], []).append(alert)
+        planned = []
+        sev = f"Severity {assessment['severity']} ({assessment['policy_rule_id']})"
+        agreed = "that the rule and the trained model both raised" if self.live_block.model else "raised by the rules alone"
+        for source, techniques in sorted(named.items()):
+            scanned = {(a["dst_ip"], a["dst_port"]): a for a in techniques.get("T1595", [])}
+            if (self.live_block.model and SEVERITY_RANK[assessment["severity"]] >= 1
+                    and len(scanned) >= max(self.live_block.after, CORROBORATED_TARGETS)):
+                planned.append(PlannedAction(
+                    "block_ip", "ip", source, "CONTAIN-LIVE-BLOCK-SOURCE",
+                    f"{sev}: {source} probed {len(scanned)} different targets and both detectors agree on each; the live "
+                    "lab rule stops a corroborated scan.",
+                    ["T1595"], sorted(f"alert:{a['message_id']}" for a in scanned.values())[:MAX_REFS]))
+                continue
+            # A scan counts by its different targets, other techniques by their flows.
+            proof = {t: (list(scanned.values()) if t == "T1595" else found) for t, found in techniques.items()}
+            proof = {t: found for t, found in proof.items() if len(found) >= self.live_block.after}
+            if "T1595" in proof and self.live_block.model:
+                del proof["T1595"]                  # a scan that is still growing: wait until it is corroborated
+            if proof:
+                refs = sorted({f"alert:{a['message_id']}" for found in proof.values() for a in found})
+                planned.append(PlannedAction(
+                    "block_ip", "ip", source, "CONTAIN-LIVE-PROPOSE-BLOCK",
+                    f"{sev}: {len(refs)} alerts from {source} {agreed} support {', '.join(sorted(proof))}. Legitimate "
+                    "traffic can look the same, so the block is proposed, not applied.",
+                    sorted(proof), refs[:MAX_REFS], hold=True))
+        return planned
+
+    def _plan_by_severity(self, assessment: dict, incident: dict, alerts_by_id: dict) -> list[PlannedAction]:
         severity = assessment["severity"]
         rank = SEVERITY_RANK[severity]
         in_incident = set(incident["alert_ids"])
@@ -260,15 +340,26 @@ class ContainmentEngine:
         written = []
         for planned in self.plan(assessment, incident, alerts):
             action_id = action_id_for(incident["incident_id"], planned.action, planned.target)
+            before = []
             if action_id in known:
-                continue          # already applied, held, or undone by the analyst: never re-apply
+                before = [m for m in stored + written if m["action_id"] == action_id]
+                if not (planned.catalogue_rule == "CONTAIN-LIVE-BLOCK-SOURCE" and before[-1]["operation"] == "hold"):
+                    continue      # already applied, held, or undone by the analyst: never re-apply
             known.add(action_id)
-            hold = self.needs_confirmation(incident["network"], incident, planned)
+            hold = planned.hold or self.needs_confirmation(incident["network"], incident, planned)
             text = ACTION_TEXT[planned.action].format(target=planned.target)
+            undo = undo_instructions(planned.action, planned.target, action_id)
+            if planned.action == "block_ip" and self.live_block and self.live_block.real_firewall \
+                    and planned.target in self.live_block.targets:
+                text = REAL_BLOCK_TEXT.format(target=planned.target)
+                undo = (f"Undo removes the block entry for {planned.target}; run_capture.py then removes the real rule "
+                        "on the capture laptop. Dashboard: Response Center page, "
+                        f"action {action_id}, button Undo; API: POST /api/containment/{action_id}/undo.")
             reason = (f"{planned.reason} {text}"
-                      + (" Waiting for analyst confirmation: the host is a critical asset." if hold else ""))
+                      + (" Waiting for the administrator to approve or decline." if planned.hold else
+                         " Waiting for analyst confirmation: the host is a critical asset." if hold else ""))
             message = {
-                "message_id": f"contain-{hashlib.sha256(f'{action_id}|auto'.encode()).hexdigest()[:24]}",
+                "message_id": f"contain-{hashlib.sha256((action_id + ('|auto' if not before else '|corroborated')).encode()).hexdigest()[:24]}",
                 "message_type": "ContainmentAction",
                 "schema_version": SCHEMA_VERSION,
                 "created_at": _now(),
@@ -287,7 +378,7 @@ class ContainmentEngine:
                 "catalogue_rule": planned.catalogue_rule,
                 "technique_ids": planned.technique_ids,
                 "reason": reason,
-                "undo": undo_instructions(planned.action, planned.target, action_id),
+                "undo": undo,
                 "simulated": True,
                 "reversible": True,
                 "requires_confirmation": hold,
@@ -341,7 +432,8 @@ def analyst_decision(memory, enforcement, action_id: str, decision: str, analyst
         reason = f"{who} {verb} {latest['action']} on {target}.{note}"
         undo = "To restore it, the analyst can apply the action again from the incident (not automatic)."
     else:
-        reason = f"{who} confirmed {latest['action']} on {target} (critical asset).{note}"
+        reason = f"{who} confirmed {latest['action']} on {target}"
+        reason += (" (critical asset)." if latest["catalogue_rule"] != "CONTAIN-LIVE-PROPOSE-BLOCK" else ".") + note
         undo = latest["undo"]
     message = {
         "message_id": f"contain-{uuid4().hex}",
@@ -411,22 +503,51 @@ def _main_hosts(memory, incident: dict, states: dict, limit: int = 8) -> str:
     return shown + (f" and {len(ranked) - limit:,} more" if len(ranked) > limit else "")
 
 
-def containment_report(memory, incident_id: str) -> str | None:
+STATUS_WORDS = {"active": "active", "waiting for confirmation": "waiting for confirmation", "undone": "undone",
+                "ended": "ended with the capture", "failed": "failed, not enforced"}
+
+
+def settled_status(state: dict, firewall: dict, capture_ended: bool) -> str:
+    """The status of one action NOW. Its messages say what was decided. The firewall log says whether a real rule still
+    exists, and an action of a live capture cannot outlive that capture.
+    """
+    if state["status"] != "active":
+        return "ended" if state["status"] == "waiting for confirmation" and capture_ended else state["status"]
+    if copied_to_firewall(state["first"]):
+        ip = state["first"]["target"]["value"]
+        events = [e for e in firewall["events"] if e["ip"] == ip and e["at"] >= state["first"]["created_at"]]
+        if ip in firewall["blocked"]:
+            return "active"
+        if any(e["event"] == "unblocked" for e in events):
+            return "ended"
+        if capture_ended or any(e["event"] == "failed" for e in events):
+            return "failed"
+    return "ended" if capture_ended else "active"
+
+
+def containment_report(memory, incident_id: str, firewall: dict | None = None, capture_ended: bool = False) -> str | None:
     """Short Markdown report: detected, severity and why, actions and when, how to undo.
 
     Every line cites the message it comes from. None when the incident has no actions.
+    firewall: lab_firewall.firewall_state(), so that a real rule that is gone is not reported as active.
     """
     messages = [m for m in memory.read("ContainmentAction") if m["incident_id"] == incident_id]
     if not messages:
         return None
     incident = memory.latest_incident(incident_id)
     states = action_states(messages)
+    status = {k: settled_status(s, firewall or {"blocked": [], "events": []}, capture_ended) if firewall is not None else s["status"]
+              for k, s in states.items()}
     assessment_ids = list(dict.fromkeys(m["assessment_id"] for m in messages))
     assessment = memory.get(assessment_ids[-1])
     inc_ref = f"[Incident: {incident_id}]"
-    lines = [f"# Containment report: {incident_id}", "",
-             "All actions ran on the SIMULATED enforcement layer (tables in the shared-memory file). "
-             "No real network, firewall or host was changed.", "", "## What was detected", ""]
+    real = [s["first"]["target"]["value"] for s in states.values() if copied_to_firewall(s["first"])]
+    where = ("All actions ran on the SIMULATED enforcement layer (tables in the shared-memory file). "
+             "No real network, firewall or host was changed." if not real else
+             f"Live lab run: run_capture.py copies the block of {', '.join(real)} to the capture laptop's own "
+             "firewall, and removes it after an undo or when the capture ends. Every other action ran only on the "
+             "SIMULATED enforcement layer (tables in the shared-memory file).")
+    lines = [f"# Containment report: {incident_id}", "", where, "", "## What was detected", ""]
     if incident is not None:
         techniques = ", ".join(f"{t['technique_id']} ({t['support']})" for t in incident["candidate_techniques"]
                                if t["support"] != "unmapped") or "no evidence-backed technique"
@@ -440,12 +561,12 @@ def containment_report(memory, incident_id: str) -> str | None:
         lines.append(f"- {assessment['severity']} by policy {assessment['policy_rule_id']} "
                      f"(incident version {assessment['incident_version']}). {a_ref}")
         lines += [f"- {reason} {a_ref}" for reason in assessment["severity_reasons"]]
-    lines += ["", "## Actions taken (simulated) and when", ""]
+    lines += ["", "## Actions taken and when" if real else "## Actions taken (simulated) and when", ""]
     for state in states.values():
         first, latest = state["first"], state["latest"]
         target = first["target"]["value"] or "no target"
         lines.append(f"- **{first['action']}** on {target} ({first['catalogue_rule']}), now "
-                     f"**{state['status']}**. [Action: {state['action_id']}]")
+                     f"**{STATUS_WORDS[status[state['action_id']]]}**. [Action: {state['action_id']}]")
         for m in state["history"]:
             who = m["producer"] if not m.get("analyst") else f"analyst {m['analyst']}"
             lines.append(f"  - {m['created_at']} {m['operation']} by {who}: {m['reason']} "
@@ -456,10 +577,15 @@ def containment_report(memory, incident_id: str) -> str | None:
         if latest["operation"] == "revert":
             lines.append(f"- {state['action_id']} ({latest['action']}): already undone. "
                          f"[Containment: {latest['message_id']}]")
+        elif status[state["action_id"]] in ("ended", "failed"):
+            lines.append(f"- {state['action_id']} ({latest['action']}): nothing to undo, it is no longer in force. "
+                         f"[Containment: {latest['message_id']}]")
         elif latest["operation"] == "hold":
             lines.append(f"- {state['action_id']} ({latest['action']}): not applied yet; confirm or decline "
-                         f"it on the Response & Control page. [Containment: {latest['message_id']}]")
+                         f"it on the Response Center page. [Containment: {latest['message_id']}]")
         else:
-            lines.append(f"- {state['action_id']} ({latest['action']}): {latest['undo']} "
+            undo = latest["undo"].replace("; the real network was never touched", " for this action") if real \
+                else latest["undo"]
+            lines.append(f"- {state['action_id']} ({latest['action']}): {undo} "
                          f"[Containment: {latest['message_id']}]")
     return "\n".join(lines) + "\n"

@@ -1,0 +1,22 @@
+/* SentinelAI: shared tokens for the login page and the Live Monitor. */
+@font-face { font-family: "Inter"; src: url("inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+:root {
+  --bg: #060a14; --panel: #0c1322; --panel-2: #111a2d; --line: #1d2a44; --line-soft: #152036;
+  --text: #e8eef9; --muted: #93a1bb; --faint: #64728d;
+  --cyan: #22d3ee; --blue: #3b82f6; --orange: #fb923c; --red: #f43f5e; --green: #34d399; --yellow: #facc15;
+  --mono: "Cascadia Mono", "SF Mono", Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 15px/1.5 "Inter", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .5; }
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+h1, h2, h3, p, ul, ol, dl, dd { margin: 0; padding: 0; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

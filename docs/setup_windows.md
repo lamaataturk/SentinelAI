@@ -4,7 +4,7 @@
 
 Step by step from an empty folder to the dashboard, in **PowerShell**. How to use the pages: [`user_guide.md`](user_guide.md). How it is built: [`architecture.md`](architecture.md).
 
-Everything runs on your own computer. The API and the dashboard listen on `127.0.0.1` only, there is no login, and nothing is sent to a real network: containment acts on simulated tables in a local SQLite file.
+Everything runs on your own computer. The API and the dashboard listen on `127.0.0.1` only, an administrator login protects them (`python scripts/create_admin.py` creates it), and nothing is sent to a real network: containment acts on simulated tables in a local SQLite file.
 
 ## 1. What you need
 

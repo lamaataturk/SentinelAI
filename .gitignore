@@ -24,3 +24,6 @@ artifacts/
 
 # Local backups made during the dashboard audit: never committed
 _audit_backup_*/
+
+# Backups made before larger changes: never committed
+backups/

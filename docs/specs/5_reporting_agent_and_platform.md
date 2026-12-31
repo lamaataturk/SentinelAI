@@ -60,7 +60,7 @@ Every report cites its incident ID, uses "possible" wording and never states a c
 
 New tables in the same SQLite file (messages are still never changed): `stage_timings`, `rule_threshold_log`, `rule_threshold_events`, `alert_feedback`, and the simulated enforcement tables `sim_containment`, `sim_firewall_rules`, `sim_blocklist`, `sim_notifications`, `sim_containment_log`.
 
-The Reporting Agent adds **section 12, Containment Actions (simulated)**, when the incident has `ContainmentAction` messages; reports of incidents without actions are unchanged byte for byte.
+The Reporting Agent adds **section 12, Containment Actions (simulated)**, when the incident has `ContainmentAction` messages (without "simulated" after a live lab block that is copied to the laptop's own firewall); reports of incidents without actions are unchanged byte for byte.
 
 ## Orchestrator
 Scheduler only, not an agent: new Alert → Investigation; new IncidentUpdate → Response; new Assessment → ReportRequest; new ReportRequest → Reporting. Triggered by calling `run_once()` (no background polling); processed IDs are kept in memory. An agent passed as `None` is skipped and its messages wait. A message whose agent fails is logged, listed under `errors` in the result and retried on the next run; the other messages carry on.

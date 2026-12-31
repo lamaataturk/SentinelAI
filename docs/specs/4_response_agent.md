@@ -13,7 +13,7 @@ O-4 implements severity assessment in `sentinelai/response/response_agent.py`. O
 | **Actions** | Writes one `Assessment` for the latest incident version with rationale, evidence references, and recommendations for analyst review. Since 14 Dec 2026 (with a `ContainmentEngine`, as in `scripts/run_live.py`) it then also **acts**: catalogue actions written as `ContainmentAction` messages and applied to the **simulated** enforcement layer. |
 | **Reads** | `IncidentUpdate` |
 | **Writes** | `Assessment`, `ContainmentAction` |
-| **Autonomy limit** | Acts automatically only on the simulated layer (tables in the shared-memory file): it never changes a real firewall, host or network. Every action is reversible and logged with its reason and evidence; the analyst can undo any of them, and isolating a critical asset waits for the analyst's confirmation. Recommendations stay advice: `requires_human_approval` is always true. |
+| **Autonomy limit** | Acts automatically only on the simulated layer (tables in the shared-memory file): it never changes a real firewall, host or network. (In a live lab run started with `--respond firewall`, `run_capture.py`, not the agent, copies the block of the listed lab address to its own laptop's firewall.) Every action is reversible and logged with its reason and evidence; the analyst can undo any of them, and isolating a critical asset waits for the analyst's confirmation. Recommendations stay advice: `requires_human_approval` is always true. |
 
 ## Severity policy
 
@@ -25,6 +25,7 @@ The first applicable row decides severity.
 | `SEV-MULTISTAGE-OBJECTIVE` | At least 3 linked stages, including Actions on Objectives with strong support in the same linked group | High |
 | `SEV-STRONG-EVIDENCE` | At least one evidence-backed technique or stage with strong support | Medium |
 | `SEV-MULTISTAGE-WEAK` | At least 2 linked stages and the strongest support is weak | Medium |
+| `SEV-CORROBORATED-SCAN` (31 Dec 2026) | One source reached at least 10 different host and port targets on which **both** the scan rule and the Random Forest agree. Counts targets, not alerts, so repeating one alert changes nothing | Medium |
 | `SEV-SINGLE-WEAK` | 1 alert with a weak technique or stage hypothesis | Low |
 | `SEV-SINGLE-UNMAPPED` | 1 alert with no evidence-backed technique or stage hypothesis | Low |
 | `SEV-LIMITED-EVIDENCE` | All other valid updates | Low |
@@ -92,9 +93,11 @@ Actions are cumulative: a higher severity also takes the actions of the lower on
 
 At most three targets per action type.
 
+**Live capture only, for the one device named with `--only` (31 Dec 2026).** `CONTAIN-LIVE-BLOCK-SOURCE` blocks it automatically when that device causes a corroborated scan rated Medium or higher. With weaker evidence `CONTAIN-LIVE-PROPOSE-BLOCK` only proposes the block, and an administrator approves or declines it. Before, five alerts of any kind were enough. The list of devices that may be blocked did not change.
+
 ### From Low to higher: reviewed evidence
 
-On the AIT test networks every incident is rated Low from detector evidence alone, because detector alerts only ever give *weak* technique support. The policy stays evidence-based and unchanged; two things now happen for Low incidents:
+On the AIT test networks almost every incident is rated Low from detector evidence alone, because detector alerts only ever give *weak* technique support. The exception is a corroborated scan (Medium). The policy stays evidence-based and unchanged; two things now happen for Low incidents:
 
 1. **Watch.** A Low incident with an evidence-backed technique also gets `CONTAIN-LOW-WATCH`: full-detail monitoring of the hosts and sources the technique names, so the evidence needed to decide is collected. Nothing is blocked, isolated or slowed.
 2. **Confirm.** After checking the real log behind an alert, the analyst confirms the technique on the dashboard (*Containment* page → pick the incident → *Raise the severity with reviewed evidence*), with `POST /api/incidents/{id}/evidence`, or with `scripts/apply_reviewed_evidence.py`, naming that log as a `raw_log:` reference (and optionally a second, independent log for the Kill Chain stage). It is stored as an analyst-verified `EvidenceObservation` (`sentinelai/platform/review_escalation.py`), the route the O-3 mapper already uses for strong support. The Investigation Agent re-investigates the network, the technique becomes strong, a new incident version is written, this unchanged policy re-rates it, and containment escalates by itself. A running replay picks the evidence up on its next wake-up (≤ 0.5 s); for a finished run the API or the script applies it at once.

@@ -26,8 +26,8 @@ def render(embedded: bool = False) -> None:
     sys_info = system()
     if not embedded:
         theme.header("Timing",
-                     "Wall-clock time of each stage in the live replay: flow event, ingest, detection, alert, incident, "
-                     "assessment, containment and report. Event = when the replay clock reached the flow's start.")
+                     "Wall-clock time of each stage: flow event, ingest, detection, alert, incident, "
+                     "assessment, containment and report. Event = the flow's first packet (in a replay, when its clock reached the flow).")
         theme.demo_banner(sys_info)
     data = fetch("/api/timing")
     s = data["summary"]
@@ -62,4 +62,4 @@ def render(embedded: bool = False) -> None:
         st.altair_chart(alt.Chart(long).mark_bar().encode(
             x=alt.X("seconds:Q", title="Seconds after the trigger flow's event"),
             y=alt.Y("incident_id:N", title=None), color=alt.Color("stage:N", title="Stage"),
-            yOffset="stage:N", tooltip=["incident_id", "stage", "seconds"]), use_container_width=True)
+            yOffset="stage:N", tooltip=["incident_id:N", "stage:N", "seconds:Q"]), use_container_width=True)

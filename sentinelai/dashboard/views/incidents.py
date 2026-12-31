@@ -565,8 +565,7 @@ def _ask(incident_id: str, inc: dict) -> None:
                  "Every claim cites a passage and is checked in code; claims that fail are withheld. The "
                  "assistant cannot change the incident, its severity or a review.", "info")
     if not status["llm_configured"]:
-        st.caption("No GROQ_API_KEY on the API server: the assistant shows the most relevant evidence instead of "
-                   "a written answer. Set it in the shell or in the project's .env file and restart the API.")
+        st.caption("Shows the most relevant evidence. How to turn on written answers is on the Ask SentinelAI page.")
     if inc["status"] != "open":
         theme.empty("This incident is closed; ask about the incident that absorbed it.")
         return
@@ -770,7 +769,7 @@ def _agent_workflow(inc: dict, current: dict | None, incident_id: str) -> None:
     generated = [r for r in mine if r["generated"]]
     rs = current["review_summary"] if current else None
     response_value = f"{current['severity']} · {current['policy_rule_id']}" if current else "No assessment"
-    response_note = (", ".join(f"{n} {s}" for s, n in by_status.items()) + " simulated action(s)") if actions \
+    response_note = (", ".join(f"{n} {s}" for s, n in by_status.items()) + " action(s)") if actions \
         else "no containment action recorded"
     theme.agent_strip([
         ("Detection Agent", f"{inc['alert_count']:,} alerts", f"{len(hosts)} host(s) / IP(s) in the evidence",
@@ -821,10 +820,22 @@ def _investigation_tab(inc: dict, incident_id: str, version: int, timeline: dict
 
 def _response_tab(inc: dict, current: dict | None, incident_id: str) -> None:
     st.caption("Response Agent: severity assessment and its reasons, the recommendations, and the containment "
-               "actions it took on the SIMULATED enforcement layer (targets, status, approval and undo).")
+               "actions it took (targets, status, approval and undo).")
     _assessment(inc, current, incident_id)
-    theme.section("Containment actions for this incident (simulated)")
+    theme.section("Containment actions for this incident")
     containment.render(incident_id=incident_id, embedded=True)
+
+
+def _why(incident_id: str) -> None:
+    """The plain-language explanation the Live Monitor also shows (sentinelai/platform/explain.py)."""
+    with st.expander("Why did this happen?"):
+        data = _optional(f"/api/incidents/{incident_id}/explain")
+        if not data:
+            theme.empty("No explanation is available for this incident.")
+            return
+        for item in data["sections"]:
+            theme.qa(item["question"], theme.esc(item["answer"]) + "".join(
+                f"<div class='sx-muted'>• {theme.esc(fact)}</div>" for fact in item["facts"]))
 
 
 def render(embedded: bool = False) -> None:
@@ -887,6 +898,7 @@ def render(embedded: bool = False) -> None:
     if legacy:                                  # e.g. "Story" from an older link: open its agent tab
         st.session_state["inc-step"] = legacy[0]
         st.session_state["inc-det" if legacy[0] == "Detection" else "inc-inv"] = legacy[1]
+    _why(incident_id)
     step = tabs("inc-step", STEPS, format_func=STEP_LABELS.get)
     if step == "Detection":
         _detection_tab(inc, incident_id, version)

@@ -19,6 +19,9 @@ The API reads agent messages through SharedMemory and only ever writes:
     existing Investigation, Response and Reporting agents on that network so the incident
     is re-rated by the unchanged policy (only when no live replay is running).
 It never executes a recommendation.
+
+Every started API needs an administrator login (sentinelai/platform/auth.py). The login page, the
+Live Monitor and its event stream are served by sentinelai/platform/web.py on the same port.
 """
 from __future__ import annotations
 
@@ -39,6 +42,9 @@ from sentinelai.platform.config import Settings, load_env_file
 from sentinelai.platform.reviews import DECISIONS, MAX_ANALYST_LENGTH, MAX_COMMENT_LENGTH, ReviewError
 from sentinelai.platform.service import AssistantUnavailable, Conflict, NotFound, PlatformService
 from sentinelai.platform.review_escalation import ReviewError as EvidenceReviewError
+from sentinelai.platform.capture_control import ControlError
+from sentinelai.platform.explain import explain_incident
+from sentinelai.platform.sessions import LiveService
 from sentinelai.response.containment import ContainmentError
 
 log = logging.getLogger("sentinelai.api")
@@ -63,7 +69,7 @@ class ReviewIn(BaseModel):
     decision: Literal["approved", "rejected"]
     comment: str = Field(default="", max_length=MAX_COMMENT_LENGTH)
     analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH,
-                         description="Free-text label. Not authenticated.")
+                         description="Ignored after a login: the signed-in administrator is recorded.")
 
 
 class ReviewOut(BaseModel):
@@ -90,7 +96,7 @@ class ReportIn(BaseModel):
 
 class FeedbackIn(BaseModel):
     verdict: Literal["confirmed", "rejected"]
-    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Free-text label. Not authenticated.")
+    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Ignored after a login: the signed-in administrator is recorded.")
     comment: str = Field(default="", max_length=MAX_COMMENT_LENGTH)
 
 
@@ -106,12 +112,12 @@ class EvidenceReviewIn(BaseModel):
                               description="The log you checked, e.g. raw_log:dns-server/queries.log#2022-01-18T13")
     stage_evidence_ref: str | None = Field(default=None, max_length=300,
                                            description="A second, independent log for the Kill Chain stage")
-    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Free-text label. Not authenticated.")
+    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Ignored after a login: the signed-in administrator is recorded.")
     apply: bool = True
 
 
 class ContainmentDecisionIn(BaseModel):
-    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Free-text label. Not authenticated.")
+    analyst: str = Field(default="", max_length=MAX_ANALYST_LENGTH, description="Ignored after a login: the signed-in administrator is recorded.")
     comment: str = Field(default="", max_length=MAX_COMMENT_LENGTH)
 
 
@@ -135,7 +141,12 @@ class Health(BaseModel):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    service = PlatformService(settings)
+    # Live mode answers from one monitoring session at a time and follows a capture that starts.
+    service = LiveService(settings, PlatformService) if settings.runs_dir else PlatformService(settings)
+
+    def actor(request: Request, typed: str = "") -> str:
+        """Who is acting: the signed-in administrator. A name in the request body counts only without a login (tests)."""
+        return getattr(request.state, "user", None) or ("" if settings.auth_db else typed)
 
     app = FastAPI(
         title="SentinelAI Platform API",
@@ -149,7 +160,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # requests here. Those requests carry the page's host name, so they are refused.
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
 
+    if settings.runs_dir:
+        from sentinelai.platform.sessions import ReadSession
+        app.add_middleware(ReadSession, live=service)
+    from sentinelai.platform.web import add_web
+    add_web(app, settings, service, actor)
+
     # --------------------------------------------------------- error handling
+    @app.exception_handler(ControlError)
+    async def _control_error(_: Request, exc: ControlError):
+        return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
+
     @app.exception_handler(NotFound)
     async def _not_found(_: Request, exc: NotFound):
         return JSONResponse(status_code=404, content={"detail": str(exc)})
@@ -361,8 +382,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                          201: {"description": "Decision recorded"},
                          404: {"description": "Assessment or recommendation not found"},
                          409: {"description": "Assessment is outdated or the version does not match"}})
-    def create_review(body: ReviewIn, response: Response):
-        review, created = service.record_review(**body.model_dump())
+    def create_review(body: ReviewIn, response: Response, request: Request):
+        review, created = service.record_review(**{**body.model_dump(), "analyst": actor(request, body.analyst)})
         response.status_code = 201 if created else 200
         return {**review, "created": created}
 
@@ -389,6 +410,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      "X-Content-Type-Options": "nosniff"},
         )
 
+    @app.get("/api/reports/{request_id}/pdf", tags=["reports"])
+    def download_report_pdf(request_id: str = Path(pattern=REPORT_ID)):
+        """The same report file as a PDF, labelled with where its data comes from."""
+        name, content = service.report_pdf(request_id)
+        return Response(content, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff"})
+
     # --------------------------------------------------------- validation
     @app.get("/api/reports/{request_id}/evidence", tags=["reports"])
     def download_report_evidence(request_id: str = Path(pattern=REPORT_ID)):
@@ -405,6 +433,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def flow(flow_id: str = Path(pattern=r"^[A-Za-z0-9_.:-]{1,200}$")):
         found = service.insights.flow(flow_id)
         if found is None:
+            if service.settings.mode == "live" and service.flow_ids:
+                raise HTTPException(404, f"flow {flow_id} was not stored in this session")
             if service.settings.flows_csv is None:
                 raise HTTPException(404, f"no feature file is configured, so flow {flow_id} cannot be shown "
                                          "(set SENTINELAI_FLOWS_CSV)")
@@ -414,6 +444,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/incidents/{incident_id}/graph", tags=["incidents"])
     def incident_graph(incident_id: str = Path(pattern=INCIDENT_ID), version: int | None = Query(None, ge=1)):
         return service.insights.incident_graph(incident_id, version)
+
+    @app.get("/api/incidents/{incident_id}/explain", tags=["incidents"])
+    def incident_explain(incident_id: str = Path(pattern=INCIDENT_ID)):
+        """Why did this happen? Each answer in plain words with the stored evidence behind it."""
+        return explain_incident(service.current() if settings.runs_dir else service, incident_id)
 
     @app.get("/api/detection", tags=["dashboard"])
     def detection():
@@ -441,16 +476,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return service.operations.rule_history(network, limit)
 
     @app.post("/api/rules/reset", status_code=201, tags=["live"])
-    def reset_rules(body: RuleResetIn):
+    def reset_rules(body: RuleResetIn, request: Request):
         try:
-            return service.operations.reset_rules(body.network, body.analyst)
+            return service.operations.reset_rules(body.network, actor(request, body.analyst))
         except LookupError as exc:
             raise NotFound(str(exc)) from exc
 
     @app.post("/api/alerts/{alert_id}/feedback", status_code=201, tags=["live"])
-    def alert_feedback(body: FeedbackIn, alert_id: str = Path(pattern=ALERT_ID)):
+    def alert_feedback(body: FeedbackIn, request: Request, alert_id: str = Path(pattern=ALERT_ID)):
         try:
-            return service.operations.alert_feedback(alert_id, body.verdict, body.analyst, body.comment)
+            return service.operations.alert_feedback(alert_id, body.verdict, actor(request, body.analyst), body.comment)
         except LookupError as exc:
             raise NotFound(str(exc)) from exc
 
@@ -463,12 +498,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return service.operations.incident_containment(incident_id)
 
     @app.post("/api/containment/{action_id}/undo", status_code=201, tags=["containment"])
-    def undo_containment(body: ContainmentDecisionIn, action_id: str = Path(pattern=ACTION_ID)):
-        return service.operations.decide(action_id, "undo", body.analyst, body.comment)
+    def undo_containment(body: ContainmentDecisionIn, request: Request, action_id: str = Path(pattern=ACTION_ID)):
+        return service.operations.decide(action_id, "undo", actor(request, body.analyst), body.comment)
 
     @app.post("/api/containment/{action_id}/approve", status_code=201, tags=["containment"])
-    def approve_containment(body: ContainmentDecisionIn, action_id: str = Path(pattern=ACTION_ID)):
-        return service.operations.decide(action_id, "approve", body.analyst, body.comment)
+    def approve_containment(body: ContainmentDecisionIn, request: Request, action_id: str = Path(pattern=ACTION_ID)):
+        return service.operations.decide(action_id, "approve", actor(request, body.analyst), body.comment)
 
     @app.get("/api/incidents/{incident_id}/review-options", tags=["containment"])
     def review_options(incident_id: str = Path(pattern=INCIDENT_ID)):
@@ -478,9 +513,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise NotFound(str(exc)) from exc
 
     @app.post("/api/incidents/{incident_id}/evidence", status_code=201, tags=["containment"])
-    def review_evidence(body: EvidenceReviewIn, incident_id: str = Path(pattern=INCIDENT_ID)):
+    def review_evidence(body: EvidenceReviewIn, request: Request, incident_id: str = Path(pattern=INCIDENT_ID)):
         return service.operations.review_evidence(incident_id, body.alert_id, body.technique_id, body.evidence_ref,
-                                                  body.stage_evidence_ref, body.analyst, body.apply)
+                                                  body.stage_evidence_ref, actor(request, body.analyst), body.apply)
 
     @app.get("/api/timing", tags=["live"])
     def timing(max_incidents: int = Query(200, ge=1, le=5000)):
@@ -511,7 +546,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except module.InitError as exc:
                 raise HTTPException(409, str(exc)) from exc
             # every cache of the old demo state is dropped (counts can be equal before and after)
-            for key in list(service.__dict__):
+            for key in list(service.__dict__):         # demo mode: always a plain PlatformService
                 if key.endswith("_cache") or key in ("flow_ids", "_findings_state", "knowledge"):
                     service.__dict__.pop(key, None)
             service.operations._timing_cache = None
@@ -583,12 +618,15 @@ def main():
     load_env_file()                      # GROQ_API_KEY etc. from the project's .env (shell wins)
     settings = Settings.from_env()
     if settings.api_host not in ("127.0.0.1", "localhost", "::1"):
-        log.warning("API is bound to %s; this prototype has no authentication", settings.api_host)
+        log.warning("API is bound to %s without TLS: anyone on that network can read the login", settings.api_host)
     app = create_app(settings)
-    if os.environ.get("SENTINELAI_ASSISTANT_WARMUP", "1") != "0":
-        # Build the assistant's index in the background so the first question does not wait for it.
+    if os.environ.get("SENTINELAI_ASSISTANT_WARMUP", "0") == "1":
+        # Optional: build the assistant's index now. Without it the index is built when the assistant is
+        # first opened, so a presentation start does not load an embedding model twice.
         threading.Thread(target=app.state.service.warm_assistant, name="assistant-warmup", daemon=True).start()
-    uvicorn.run(app, host=settings.api_host, port=settings.api_port)
+    # access lines of a page that refreshes every second would hide the messages that matter
+    uvicorn.run(app, host=settings.api_host, port=settings.api_port, timeout_graceful_shutdown=2,
+                access_log=os.environ.get("SENTINELAI_ACCESS_LOG") == "1")
 
 
 def __getattr__(name):  # `uvicorn sentinelai.platform.api:app` builds the app on first use

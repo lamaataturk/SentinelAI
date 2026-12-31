@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import streamlit as st
 
-from sentinelai.dashboard import theme
+from sentinelai.dashboard import session, theme
 from sentinelai.dashboard.client import ApiClient, ApiError
+from sentinelai.platform.auth import allowed
 
 MODE_KEY = "_g_mode"          # "demo" or "live"; set by app.py (absent when a view runs on its own)
 
@@ -23,7 +24,9 @@ def fetch(path: str, **params):
         return client().get(path, **params)
     except ApiError as exc:
         mode = current_mode()
-        if exc.status is None:
+        if exc.status == 401:
+            st.rerun()                    # the session ended: app.py shows the sign-in page
+        elif exc.status is None:
             theme.banner(f"Backend not reachable{f' ({mode} API)' if mode else ''}. {exc.detail}"
                          + (" Start both APIs with: python scripts/run_platform.py" if mode else ""), "error")
         elif exc.status == 404:
@@ -70,8 +73,22 @@ def incident_picker(incidents: list[dict], key: str = "incident_id", label: str 
     return value
 
 
+def can(role: str) -> bool:
+    """Whether the signed-in person may do this. Only decides what a page offers: the API checks every request."""
+    return allowed(session.role(), role)
+
+
+def may_contain() -> bool:
+    """Undo or confirm an action: in Live Mode that can change the real firewall."""
+    return can("administrator" if current_mode() == "live" else "analyst")
+
+
 def analyst_input(key: str) -> str:
-    """Analyst name box; the name typed in one section is reused by the others (self-reported)."""
+    """The signed-in administrator: the API records that name, whatever a page sends. A name box is shown only
+    when a view runs without the login (tests)."""
+    if name := session.user():
+        st.caption(f"Decisions are recorded as {name}." if can("analyst") else "Your role can read this page, not change it.")
+        return name
     if key not in st.session_state and st.session_state.get("_keep_analyst"):
         st.session_state[key] = st.session_state["_keep_analyst"]
     name = st.text_input("Analyst name (self-reported, not authenticated)", key=key, max_chars=100)

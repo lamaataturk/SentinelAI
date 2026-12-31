@@ -90,12 +90,13 @@ def test_alert_list_types_severity_and_score_order(service):
     svc, incident_id = service
     data = svc.list_alerts(limit=50, sort="score")
     assert data["total"] == N and sum(data["kind_counts"].values()) == N
-    assert all(a["kind"] == alert_kind(a) and a["incident_severity"] == "Low" for a in data["items"]
+    assert all(a["kind"] == alert_kind(a) and a["incident_severity"] == "Medium" for a in data["items"]
                if incident_id in a["incident_ids"])
     scores = [a["rf_score"] for a in data["items"]]
     assert scores == sorted(scores, reverse=True)
     assert svc.list_alerts(severity="High")["total"] == 0
-    assert svc.list_alerts(severity="Low")["total"] + svc.list_alerts(severity="none")["total"] == N
+    # a scan of many targets on which rule and model agree: SEV-CORROBORATED-SCAN
+    assert svc.list_alerts(severity="Medium")["total"] + svc.list_alerts(severity="Low")["total"] + svc.list_alerts(severity="none")["total"] == N
     assert "Port scan" in data["kind_counts"]
 
 

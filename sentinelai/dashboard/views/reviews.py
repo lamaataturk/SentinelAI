@@ -6,7 +6,7 @@ import streamlit as st
 
 from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.client import ApiError
-from sentinelai.dashboard.views.common import analyst_input, client, fetch, system
+from sentinelai.dashboard.views.common import analyst_input, can, client, fetch, system
 
 
 def _submit(assessment: dict, rec: dict, decision: str, comment: str, analyst: str) -> None:
@@ -61,9 +61,9 @@ def _recommendation(assessment: dict, rec: dict, analyst: str) -> None:
             b1, b2, _ = st.columns([1.3, 1.3, 3.4])
             decision = (rec["review"] or {}).get("decision")
             approve = b1.form_submit_button("Change to approve" if decision == "rejected" else "Approve",
-                                            type="primary", disabled=decision == "approved")
+                                            type="primary", disabled=decision == "approved" or not can("analyst"))
             reject = b2.form_submit_button("Change to reject" if decision == "approved" else "Reject",
-                                           disabled=decision == "rejected")
+                                           disabled=decision == "rejected" or not can("analyst"))
         if approve or reject:
             _submit(assessment, rec, "approved" if approve else "rejected", comment, analyst)
             st.rerun()
