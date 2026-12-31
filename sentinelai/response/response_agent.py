@@ -156,13 +156,43 @@ def _linked_stage_groups(alert_ids, stages, link_reasons):
             yield support_by_stage, has_weak_link
 
 
+# Different host:port targets of one source on which the scan rule AND the trained model agree. The scan rule itself
+# needs 10 ports in five minutes. On the non-test networks all 7 scan episodes are attacks and the smallest has 426.
+CORROBORATED_TARGETS = 10
+
+
+def corroborated_scan(incident: dict, alerts: Mapping[str, dict]) -> tuple[str, int, list[str]] | None:
+    """(source, targets, alert IDs) of the widest scan in the incident that two detectors agree on, else None.
+
+    Counts different targets, not alerts: a thousand repeats against one port are one target.
+    """
+    members, by_source = set(incident["alert_ids"]), {}
+    for technique in incident["candidate_techniques"]:
+        if technique["technique_id"] != "T1595" or technique["support"] not in ("strong", "weak"):
+            continue
+        for ref in technique["evidence_refs"]:
+            alert = alerts.get(ref[6:]) if ref.startswith("alert:") and ref[6:] in members else None
+            if alert and alert.get("detector") == "hybrid" and alert.get("src_ip"):
+                target = (alert.get("dst_ip"), alert.get("dst_port"))
+                by_source.setdefault(alert["src_ip"], {}).setdefault(target, alert["message_id"])
+    if not by_source:
+        return None
+    source, targets = max(by_source.items(), key=lambda item: (len(item[1]), item[0]))
+    return (source, len(targets), sorted(targets.values())) if len(targets) >= CORROBORATED_TARGETS else None
+
+
 def assess_severity(
     incident: dict,
     *,
+    alerts: Mapping[str, dict] | None = None,
     asset_inventory: Mapping[str, Mapping[str, str]] = DEMO_ASSET_INVENTORY,
     exploitation_confirmations: Iterable[ExploitationConfirmation] = (),
 ) -> SeverityDecision:
-    """Apply the O-4 priority table to one incident and its reviewed context."""
+    """Apply the O-4 priority table to one incident and its reviewed context.
+
+    alerts: the incident's Alert messages by ID. With them a scan that both detectors saw on many different targets
+    is Medium; without them (the original table) only the incident itself is read.
+    """
     if incident.get("message_type") != "IncidentUpdate":
         raise ValueError("O-4 requires an IncidentUpdate")
     errors = validate_message(incident)
@@ -219,6 +249,12 @@ def assess_severity(
     elif linked_group:
         severity, rule = "Medium", "SEV-MULTISTAGE-WEAK"
         reasons.append(f"{len(linked_group[0])} linked stages have weak support.")
+    elif alerts and (scan := corroborated_scan(incident, alerts)):
+        severity, rule = "Medium", "SEV-CORROBORATED-SCAN"
+        reasons.append(f"{scan[0]} probed {scan[1]:,} different host and port targets, and the scan rule and the trained "
+                       "model agree on each of them. Repeated alerts on one target count once.")
+        reasons.append("A scan is suspicious activity, not a confirmed attack: authorised testing looks the same.")
+        evidence_refs.update(f"alert:{a}" for a in scan[2][:50])
     elif len(alert_ids) == 1 and strongest == _SUPPORT["weak"]:
         severity, rule = "Low", "SEV-SINGLE-WEAK"
         reasons.append("One alert supports a weak technique or stage hypothesis.")
@@ -285,6 +321,19 @@ class ResponseAgent:
             self.containment.act(assessment, memory)
         return assessment
 
+    def _scan_alerts(self, incident: dict, memory) -> dict:
+        """The alerts that the incident's scan technique cites. Alerts never change, so each is read once."""
+        cited = {ref[6:] for t in incident["candidate_techniques"] if t["technique_id"] == "T1595"
+                 for ref in t["evidence_refs"] if ref.startswith("alert:")}
+        missing = cited - self._alerts.keys()
+        if len(missing) > 200:
+            self._alerts = {a["message_id"]: a for a in memory.read("Alert")}
+        else:
+            for alert_id in missing:
+                if (alert := memory.get(alert_id)) is not None:
+                    self._alerts[alert_id] = alert
+        return {a: self._alerts[a] for a in cited if a in self._alerts}
+
     def _assess(self, message: dict, memory) -> dict | None:
         if message.get("message_type") != "IncidentUpdate":
             raise ValueError("ResponseAgent.run requires an IncidentUpdate")
@@ -304,6 +353,7 @@ class ResponseAgent:
 
         decision = assess_severity(
             latest,
+            alerts=self._scan_alerts(latest, memory),
             asset_inventory=self.asset_inventory,
             exploitation_confirmations=self.exploitation_confirmations.get((incident_id, version), ()),
         )

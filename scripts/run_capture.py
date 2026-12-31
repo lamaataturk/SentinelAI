@@ -28,9 +28,11 @@ import argparse
 import csv
 import ipaddress
 import json
+import os
 import re
 import signal
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -42,7 +44,9 @@ if str(ROOT) not in sys.path:
 from sentinelai.contracts.messages import validate_bundle  # noqa: E402
 from sentinelai.detection.stream import StreamingDetectionAgent  # noqa: E402
 from sentinelai.investigation import InvestigationAgent  # noqa: E402
+from sentinelai.platform.capture_control import SingleInstance  # noqa: E402
 from sentinelai.platform.live import EventDispatcher  # noqa: E402
+from sentinelai.platform.live_store import LiveFlowStore  # noqa: E402
 from sentinelai.platform.metadata import set_meta  # noqa: E402
 from sentinelai.platform.shared_memory import SharedMemory  # noqa: E402
 from sentinelai.platform.timing import TimedMemory, TimingStore, latency_report, results_table  # noqa: E402
@@ -83,6 +87,30 @@ def own_addresses() -> tuple[set[str], str | None]:
     return {iface.ip for iface in get_working_ifaces() if iface.ip}, None if gateway == "0.0.0.0" else gateway
 
 
+def interface_address(name: str | None) -> str | None:
+    """This machine's address on the captured interface (shown on the dashboard)."""
+    if not name:
+        return None
+    try:
+        from scapy.interfaces import get_working_ifaces
+        return next((i.ip for i in get_working_ifaces() if i.name == name and i.ip), None)
+    except Exception:  # noqa: BLE001 - only a label
+        return None
+
+
+def stop_when_stdin_closes(stop) -> None:
+    """The capture helper stops this process by closing its input. If the helper dies, the input closes too,
+    so a capture (and its real block) never outlives the window that started it."""
+    def wait():
+        try:
+            while sys.stdin.buffer.read(1):
+                pass
+        except (OSError, ValueError):
+            pass
+        stop()
+    threading.Thread(target=wait, daemon=True).start()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     source = ap.add_mutually_exclusive_group(required=True)
@@ -110,6 +138,7 @@ def main(argv=None) -> int:
                     help='JSON {network: {"ip:<addr>" or "host:<name>": "critical" | "high" | ...}}')
     ap.add_argument("--report-interval", type=float, default=10.0, help="seconds between two reports of one incident")
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--stop-on-stdin-close", action="store_true", help=argparse.SUPPRESS)   # used by capture_helper.py
     args = ap.parse_args(argv)
 
     if args.list:
@@ -148,12 +177,23 @@ def main(argv=None) -> int:
             ap.error(f"--respond {args.respond}: {error}")
         if args.respond == "firewall" and not is_admin():
             ap.error("--respond firewall needs an administrator terminal (right-click PowerShell, Run as administrator)")
-        live_block = LiveBlock(frozenset(targets), args.block_after, real_firewall=args.respond == "firewall")
+        live_block = LiveBlock(frozenset(targets), args.block_after, real_firewall=args.respond == "firewall",
+                               model=not args.rules_only)
 
     out = args.out or ROOT / "outputs" / "live_stream" / args.network
     db = out / "sentinelai_live.db"
     if db.exists():
         ap.error(f"{db} already exists. Use another --network (for example {args.network}2) so runs do not mix")
+    lock = SingleInstance("capture")
+    if args.iface and not lock.acquire():
+        ap.error("another live capture is already running on this machine. Stop it first")
+    try:
+        return _capture(args, out, db, bpf, live_block)
+    finally:
+        lock.release()
+
+
+def _capture(args, out: Path, db: Path, bpf: str, live_block) -> int:
     out.mkdir(parents=True, exist_ok=True)
     model_path = write_rules_only_bundle(out / "rules_only.joblib") if args.rules_only else args.model
 
@@ -168,12 +208,13 @@ def main(argv=None) -> int:
     if args.rules_only:
         capture.note += " Rules only: no trained model is loaded, so every RF score of 0 is a placeholder."
     base = SharedMemory(str(db))
+    timing = TimingStore(db)
+    memory = TimedMemory(base, timing)
+    # The model is loaded before the database is created: a model that cannot be read leaves no empty session.
+    detector = StreamingDetectionAgent(model_path, memory, adaptive=args.adaptive, timing=timing)
     base.initialize()
     set_meta(db, "data_source", "agents")
     set_meta(db, "live_source", capture.note)
-    timing = TimingStore(db)
-    memory = TimedMemory(base, timing)
-    detector = StreamingDetectionAgent(model_path, memory, adaptive=args.adaptive, timing=timing)
     response = ResponseAgent(asset_inventory=inventory, containment=ContainmentEngine(
         SimulatedEnforcement(db), inventory, live_block=live_block))
     reports_dir = out / "reports"
@@ -187,13 +228,22 @@ def main(argv=None) -> int:
             print(f"ALERT {a['first_seen']}  {a['src_ip']} -> {a['dst_ip']}:{a['dst_port']}  "
                   f"{', '.join(a['rule_hits']) or 'Random Forest'}", flush=True)
 
-    pipeline = LivePipeline(capture, detector, dispatcher, network=args.network, speed=1.0, on_batch=show)
+    context = {"interface": args.iface, "monitored_ip": interface_address(args.iface), "filter": bpf if args.iface else None,
+               "watched": [p.strip() for p in args.only.split(",") if p.strip()], "respond": args.respond,
+               "block_after": args.block_after if live_block else None,
+               "blockable": sorted(live_block.targets) if live_block else [],
+               "detection": "rules only" if args.rules_only else "Random Forest + rules",
+               "rf_threshold": None if args.rules_only else detector.threshold, "pid": os.getpid()}
+    pipeline = LivePipeline(capture, detector, dispatcher, network=args.network, speed=1.0, on_batch=show,
+                            flow_store=LiveFlowStore(db), context=context)
     signal.signal(signal.SIGINT, lambda *_: capture.stop())
+    if args.stop_on_stdin_close:
+        stop_when_stdin_closes(capture.stop)
     print(capture.note)
     if args.iface:
         print(f"Filter: {bpf}\nCapturing. Stop with Ctrl+C.", flush=True)
     started = time.perf_counter()
-    firewall = LabFirewall(db, live_block.targets) if live_block and live_block.real_firewall else None
+    firewall = LabFirewall(db, live_block.targets, every_s=0.25) if live_block and live_block.real_firewall else None
     try:
         if firewall:
             firewall.start()
@@ -219,7 +269,7 @@ def main(argv=None) -> int:
             latest[update["incident_id"]] = update
     reports_dir.mkdir(parents=True, exist_ok=True)
     for incident_id in latest:
-        text = containment_report(base, incident_id)
+        text = containment_report(base, incident_id, firewall_state(db), capture_ended=True)
         if text:
             (reports_dir / f"containment-{incident_id}.md").write_text(text, encoding="utf-8")
     severity = {(a["incident_id"], a["incident_version"]): a["severity"] for a in base.read("Assessment")}

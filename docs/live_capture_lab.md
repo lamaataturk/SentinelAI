@@ -1,5 +1,7 @@
 # Live capture on two laptops
 
+> For a presentation use [`PRESENTATION_GUIDE.md`](PRESENTATION_GUIDE.md): one double-click instead of the terminals below. The commands on this page still work.
+
 `scripts/run_live.py` replays recorded AIT flows. `scripts/run_capture.py` does the same with **real packets** from your own network: it builds flow records as the packets arrive and hands them to the same agents. By default containment is simulated; with `--respond firewall` the agent also blocks the attacking laptop for real (see "Let the agent act").
 
 ```text
@@ -45,7 +47,7 @@ On laptop A, one scenario at a time:
 python lab_traffic.py normal --target 192.168.43.20
 ```
 
-Open the dashboard at http://127.0.0.1:8501, page **Detection → Live feed**. Stop the capture with Ctrl+C; it writes `capture_summary.json` and the reports.
+Open the dashboard at http://127.0.0.1:8501, page **Live Monitor**. Stop the capture with Ctrl+C; it writes `capture_summary.json` and the reports.
 
 ## Let the agent act
 

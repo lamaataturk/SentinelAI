@@ -133,18 +133,25 @@ def _text(at) -> str:
     return " ".join(m.value for m in at.markdown) + " ".join(c.value for c in at.caption)
 
 
-def test_full_app_starts_on_the_overview(live_api):
+def test_full_app_starts_on_the_overview(live_api, tmp_path, monkeypatch):
+    from sentinelai.dashboard import session
+    from sentinelai.platform.auth import AuthStore
+    store = AuthStore(tmp_path / "auth.db")
+    store.set_password("lab.admin", "a-long-test-passphrase")
+    monkeypatch.setenv("SENTINELAI_AUTH_DB", str(tmp_path / "auth.db"))
     at = AppTest.from_file(str(ROOT / "sentinelai" / "dashboard" / "app.py"), default_timeout=30)
+    at.session_state[session.TOKEN_KEY] = store.login("lab.admin", "a-long-test-passphrase")["token"]
     at.run()
     assert not at.exception, [e.value for e in at.exception]
     text = _text(at)
-    assert "Security Operations Overview" in text and "Mode: demo" in text
-    assert "fixtures/*.json" not in text and "DEMONSTRATION DATA" not in text   # file descriptions removed
-    assert "API online" in text
+    assert "Overview" in text and "lab.admin<b>Administrator</b>" in text and "Synthetic demo data" in text
+    choices = next(b for b in at.button_group if b.key == "_g_mode_choice") if hasattr(at, "button_group") else None
+    assert choices is None or "Lab" not in str(choices.options)
+    assert "Attack Simulation Lab" not in text
 
 
 @pytest.mark.parametrize("page, expected", [
-    ("overview", ["Security Operations Overview", ">11<", "inc-0001"]),
+    ("overview", ["Overview", ">11<", "inc-0001", "Synthetic demo data"]),
     ("alerts", ["What the Detection Agent flagged", "11 alert(s) match", "not a calibrated probability"]),
     ("incidents", ["Incident Investigation", "inc-0001", "Severity: High", "Possible incident, not confirmed"]),
     ("frameworks", ["Cyber Kill Chain", "Possible T1595", "Nothing on this page is confirmed"]),

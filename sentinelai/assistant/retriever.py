@@ -18,6 +18,7 @@ import re
 import os
 import shutil
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +30,32 @@ EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 RRF_K = 60
 SCOPE_WALK_WEIGHT = 0.35
 GENERAL_QUOTA = 2
+
+
+# What a question asks for -> the kinds of stored evidence that answer it. Text similarity alone put project
+# documentation first for 48 of 64 everyday questions, because those documents talk ABOUT blocks and severity.
+INTENTS = (
+    (r"\bhow (?:does|do|is|are|can)\b.*\b(?:decide|work|defin\w*|calculat\w*|comput\w*|train\w*|policy|agents?|sentinelai|you)\b"
+     r"|\bwhat (?:is|are|does)\b.*\b(?:sentinelai|agents?)\b", ("project",)),
+    (r"\bunblock\w*|\bblock\w*|\bcontain(?:ed|ment)?\b|\bfirewall\b|\bund[oi]\w*|\bapprov\w*|\bdeclin\w*|\bisolat\w*|\brespon(?:se|d)\w*",
+     ("containment",)),
+    (r"\bseverity\b|\bserious\b|\bdangerous\b|\bhow bad\b|\brisk\b|\brated\b", ("assessment",)),
+    (r"\bmissing\b|\bnot (?:have|known|recorded)\b", ("workflow",)),
+    (r"\b(?:check|do|look at) next\b|\bnext steps?\b|\brecommend\w*|\bshould i\b|\badvi[cs]e\b", ("assessment", "playbook")),
+    (r"\btechnique\w*|\bmitre\b|\batt&ck\b|\bT\d{4}\b|\bkind of attack\b", ("technique", "incident")),
+    (r"\brules?\b|\bflag\w*|\brandom forest\b|\bdetect\w*|\balerts?\b|\bscore\b", ("alert_group",)),
+    (r"\breports?\b", ("report",)),
+    (r"\breview\w*", ("review", "assessment")),
+    (r"\bhow many\b|\bwhich incidents\b|\bsummar\w*|\boverview\b|\bwhat happened\b|\bsession\b|\ball incidents\b", ("run", "incident")),
+    (r"\bdevices?\b|\bhosts?\b|\bwho\b|\bsource\b|\battacker\b|\blinked\b|\bgrouped\b|\bwhen\b", ("incident",)),
+)
+INTENT_SCORES = (.14, .10, .06, .04)      # clearly above two agreeing rankers (2 / 61), so this order is kept
+
+
+def intent_kinds(question: str) -> tuple[str, ...]:
+    """The kinds of evidence a question asks for, () when it names none. The first match wins: the list is ordered from
+    specific to general ("why was the device blocked" is about the block, not about the device)."""
+    return next((kinds for pattern, kinds in INTENTS if re.search(pattern, question, re.IGNORECASE)), ())
 
 
 class TfidfEmbeddings:
@@ -52,6 +79,22 @@ class TfidfEmbeddings:
         return self._embed([text])[0]
 
 
+@lru_cache(maxsize=1)
+def _hf_embeddings():
+    """The sentence-transformers model, loaded once per process.
+
+    The copy already on this computer is used without contacting Hugging Face, which also avoids its
+    "unauthenticated requests" warnings. Only a computer without that copy downloads it."""
+    from langchain_huggingface import HuggingFaceEmbeddings
+    options = {"model_name": EMBEDDING_MODEL, "encode_kwargs": {"normalize_embeddings": True}}
+    try:
+        emb = HuggingFaceEmbeddings(model_kwargs={"local_files_only": True}, **options)
+    except Exception:  # noqa: BLE001 - not downloaded yet
+        emb = HuggingFaceEmbeddings(**options)
+    emb.embed_query("warm-up")
+    return emb
+
+
 def make_embeddings(texts: list[str], prefer: str | None = None):
     """(embeddings, description). prefer: "hf" (default), "tfidf", or an Embeddings object."""
     prefer = prefer or os.environ.get("SENTINELAI_EMBEDDINGS", "hf")
@@ -59,10 +102,7 @@ def make_embeddings(texts: list[str], prefer: str | None = None):
         return prefer, type(prefer).__name__
     if prefer == "hf":
         try:
-            from langchain_huggingface import HuggingFaceEmbeddings
-            emb = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL, encode_kwargs={"normalize_embeddings": True})
-            emb.embed_query("warm-up")
-            return emb, EMBEDDING_MODEL
+            return _hf_embeddings(), EMBEDDING_MODEL
         except Exception as exc:  # noqa: BLE001 - reported, then the fallback is used
             return TfidfEmbeddings(texts), f"tfidf-fallback ({type(exc).__name__}: {str(exc)[:120]})"
     return TfidfEmbeddings(texts), "tfidf"
@@ -132,8 +172,28 @@ class HybridRetriever:
             head = project[:GENERAL_QUOTA] + evidence[:GENERAL_QUOTA]
             tail = project[GENERAL_QUOTA:] + evidence[GENERAL_QUOTA:]
             vec = sorted(head, key=lambda x: -x[1]) + sorted(tail, key=lambda x: -x[1])
+        # The kinds the question asks for, best match first. They outrank text similarity but do not replace it.
+        asked = []
+        kinds = [x for x in intent_kinds(question) if not (incident_id and x == "project") and any(d.kind == x for d in self.docs.values())]
+        if kinds and mode == "hybrid":
+            scope_ = [{"kind": {"$in": kinds}}] + ([{"incident_id": {"$in": [incident_id, ""]}}] if incident_id else [])
+            asked = self._vector_where(question, scope_[0] if len(scope_) == 1 else {"$and": scope_}, 12)
+            block = re.search(r"\bblock", question, re.I)        # then the block itself, not another action of the incident
+            asked = [x for x in asked if x[0] in self.docs]
+            named = re.search(r"\binc-|\d+\.\d+\.\d+", question)           # otherwise the most serious incident comes first
+
+            def rank_of(doc) -> int:
+                if named or doc.kind != "assessment":
+                    return 0
+                return next((n for n, level in enumerate(("High", "Medium", "Low")) if f"severity {level}" in doc.text), 3)
+            asked.sort(key=lambda x: (kinds.index(self.docs[x[0]].kind), rank_of(self.docs[x[0]]),
+                                      bool(block) and "Action: block_ip" not in self.docs[x[0]].text))
+            asked = asked[:4]
         gra = graph_retrieve(self.graph, question, incident_id, k=k * 2) if mode in ("hybrid", "graph") else []
         fused: dict[str, Hit] = {}
+        for rank, (doc_id, _) in enumerate(asked):
+            if doc_id in self.docs:
+                fused[doc_id] = Hit(self.docs[doc_id], INTENT_SCORES[rank], ["question type"])
         for rank, (doc_id, _) in enumerate(vec):
             if doc_id not in self.docs:
                 continue

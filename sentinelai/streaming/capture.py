@@ -73,6 +73,7 @@ class FlowAssembler:
         self.max_wait_s, self.quiet_s, self.forget_s = max_wait_s, quiet_s, forget_s
         self.dns_quiet_s, self.close_quiet_s = dns_quiet_s, close_quiet_s
         self.stats = Counter()
+        self.answered: dict[str, bool] = {}   # flow_id -> packets seen in both directions
         self._table: dict[tuple, _Flow] = {}
         self._open: list[tuple[float, int, _Flow]] = []
         self._seq = 0
@@ -138,7 +139,9 @@ class FlowAssembler:
         return (flow.proto == "UDP" or len(flow.sides) < 2) and silent >= self.quiet_s
 
     def _record(self, f: _Flow) -> dict:
-        return {"flow_id": f"f-{self.network}-live-{self.run_id}-{f.seq:07d}", "network": self.network,
+        flow_id = f"f-{self.network}-live-{self.run_id}-{f.seq:07d}"
+        self.answered[flow_id] = len(f.sides) == 2
+        return {"flow_id": flow_id, "network": self.network,
                 "start_ms": f.start * 1000.0, "end_ms": f.last * 1000.0,
                 "src_ip": f.client[0], "dst_ip": f.server[0], "src_port": f.client[1], "dst_port": f.server[1],
                 "bytes": f.bytes, "packets": f.packets, "protocol_name": f.proto}
@@ -225,6 +228,10 @@ class CaptureSource:
     @property
     def stats(self) -> Counter:
         return self.assembler.stats
+
+    @property
+    def answered(self) -> dict[str, bool]:
+        return self.assembler.answered
 
     def replay_clock(self, wall: float | None = None) -> float | None:
         if self.iface:

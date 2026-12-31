@@ -154,6 +154,31 @@ div.st-key-inc-inv label[data-testid="stRadioOption"] > div > div:not([data-test
 [data-testid="stSidebar"] .sx-badge { white-space:normal; }
 .sx-empty { margin-top:.6rem; }
 .sx-chat-q { font-size:.82rem; color:var(--sx-text); font-weight:600; margin-top:.4rem; }
+.sx-state { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .4rem; margin:0 0 .9rem 0; }
+/* compact sidebar, floating assistant, live monitor frame, sign-in gate */
+[data-testid="stSidebar"]:not([data-collapsed="true"]):not([aria-expanded="false"]) { width:252px !important; min-width:252px !important; }
+[data-testid="stSidebarUserContent"] { padding-left:1rem !important; padding-right:1rem !important; }
+[data-testid="stSidebar"] [data-testid="stButtonGroup"] > div { flex-wrap:nowrap; } [data-testid="stSidebar"] [data-testid="stButtonGroup"] button { padding-inline:.7rem; }
+[data-testid="stSidebar"] [data-testid="stSidebarHeader"] { padding-bottom:.4rem; }
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap:.35rem; }
+.sx-side-note { font-size:.76rem; color:var(--sx-muted); margin:.1rem 0 0 0; padding-bottom:1.4rem; }
+.sx-header p { padding:0; } .sx-header h1 { padding:0; }
+.sx-side-user { font-size:.8rem; color:var(--sx-muted); border-top:1px solid var(--sx-border); padding-top:.7rem; margin-top:.6rem; }
+.sx-side-user { overflow-wrap:anywhere; } .sx-side-user b { display:block; color:var(--sx-text); }
+.st-key-_sign_out { margin-top:1.1rem; }
+/* labels are never cut: they wrap */
+[data-testid="stSidebarUserContent"] { padding-left:1.1rem !important; padding-right:1.1rem !important; }
+[data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] span, [data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] p { white-space:normal !important; overflow:visible !important; text-overflow:clip !important; }
+.stButton button, .stDownloadButton button, .stFormSubmitButton button { height:auto; min-height:2.4rem; white-space:normal; } .stButton button p { white-space:normal; overflow:visible; }
+.st-key-assistant-fab { position:fixed; right:1.4rem; bottom:1.3rem; z-index:999; width:auto !important; }
+.st-key-assistant-fab button { border-radius:999px; background:#2563EB; border:1px solid #3B82F6; color:#fff; font-weight:600;
+  padding:.55rem 1.1rem; box-shadow:0 10px 30px rgba(0,0,0,.45); }
+.st-key-assistant-fab button:hover { background:#3B82F6; color:#fff; }
+[data-testid="stPopoverBody"] { width:min(430px, 92vw) !important; max-height:72vh; }
+.st-key-monitor-frame iframe { height:calc(100dvh - 2.2rem) !important; display:block; border:0; }
+.sx-gate { max-width:420px; margin:18vh auto 0; text-align:center; } .sx-gate h1 { font-size:2rem; } .sx-gate p { color:var(--sx-muted); }
+.sx-gate-go { display:inline-block; margin-top:.8rem; padding:.65rem 1.4rem; border-radius:8px; background:#2563EB; color:#fff !important;
+  text-decoration:none !important; font-weight:600; }
 @media (max-width: 1100px) { .sx-agents { grid-template-columns:repeat(2, minmax(0,1fr)); } }
 @media (max-width: 900px) { .sx-kc { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .sx-flow { flex-direction:column; } .sx-flow-arrow { transform:rotate(90deg); } }
@@ -275,18 +300,25 @@ def demo_banner(system: dict | None) -> None:
 
 
 MODE_TEXT = {
-    "demo": ("DEMO MODE", "Demonstration data"),
+    "demo": ("DEMO MODE", "Synthetic demonstration data"),
     "live": ("LIVE MODE", "Actual agent output from the live database"),
     "lab": ("LAB MODE · SYNTHETIC", "Attack Simulation Lab: generated flows, isolated lab database"),
 }
 
 
+def run_state(state: dict) -> None:
+    """Where the traffic comes from and whether anything real was changed (monitor.run_state), the same on every page."""
+    html_block('<div class="sx-state">' + badge(state["source"]["label"], "#22D3EE" if state["source"]["kind"] == "capture" else "#94A3B8")
+               + badge(state["enforcement"]["label"], "#22C55E" if state["enforcement"]["kind"] == "real" else "#EAB308")
+               + f'<span class="sx-muted">{esc(state["enforcement"]["detail"])}</span></div>')
+
+
 def mode_bar(mode: str, detail: str = "") -> None:
-    """Which data the whole dashboard shows; containment is always simulated."""
+    """Which data the whole dashboard shows."""
     title, text = MODE_TEXT.get(mode, (mode.upper(), ""))
     html_block(f'<div class="sx-mode sx-mode-{esc(mode)}"><b>{esc(title)}</b>{esc(text)}'
                + (f"<span>{esc(detail)}</span>" if detail else "")
-               + "<span>Containment is simulated: no real firewall, host or network is changed.</span></div>")
+               + "</div>")
 
 
 def agent_strip(agents: list[tuple[str, str, str, str]]) -> None:

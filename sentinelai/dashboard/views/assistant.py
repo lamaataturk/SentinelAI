@@ -1,4 +1,4 @@
-"""AI Analyst Assistant (RAG): shown in the sidebar of every section and as a tab of each incident.
+"""AI Analyst Assistant (RAG): a floating button on every page and a tab of each incident.
 
 Questions go to the API of the selected mode only (POST /api/assistant/ask), so a Demo answer
 can only cite demo fixtures and a Live answer only the live database. Every answer cites the
@@ -100,38 +100,101 @@ def _side_ask(mode: str, incident_id: str | None, scope_name: str) -> None:
     st.session_state[f"side-ask-q-{mode}"] = ""
 
 
-def sidebar_panel() -> None:
-    """Compact assistant for the sidebar: selected incident or a general question."""
+EXAMPLES = ("What happened in this session?", "Why is the severity what it is?", "What should I check next?",
+            "How does the Response Agent decide to block?")
+
+
+def _install_note() -> None:
+    theme.banner("The chatbot's packages are not installed in the Python that runs SentinelAI. Close SentinelAI, start "
+                 "Start-SentinelAI.bat again and answer Y when it offers to install the chatbot.", "info")
+
+
+def page() -> None:
+    """The assistant as a page of its own, like a chat. Same questions, checks and history as the floating panel."""
     mode = current_mode() or "demo"
-    history_key = f"_g_chat_{mode}"            # one history per mode: never mixed
-    theme.html_block('<div class="sx-side-title">AI Analyst Assistant</div>'
-                     '<div class="sx-side-note">Available across all pages · answers cite stored evidence</div>')
-    with st.expander("Ask a question", expanded=bool(st.session_state.get(history_key))):
-        status, error = assistant_status()
-        if error:
-            st.caption(error)
-            return
-        if not status["installed"]:
-            st.caption("Needs the optional dependencies: pip install -r requirements-rag.txt")
-            return
-        if not status["llm_configured"]:
-            st.caption("No GROQ_API_KEY on the API: answers are cited evidence extracts. Set it in the shell "
-                       "or in .env and restart the API for written answers.")
-        incident = st.session_state.get("_keep_incident_id")
-        scopes = (["incident", "general"] if incident else ["general"])
-        names = {"incident": f"Selected incident ({incident})", "general": "General (project, ATT&CK, all incidents)"}
-        scope = st.radio("Scope", scopes, format_func=names.get, key=f"side-ask-scope-{mode}")
-        st.text_area("Question", max_chars=500, height=80, key=f"side-ask-q-{mode}",
-                     placeholder="e.g. Why is the severity what it is?")
-        st.button("Ask", key=f"side-ask-go-{mode}", type="primary", use_container_width=True,
-                  on_click=_side_ask, args=(mode, incident if scope == "incident" else None, names[scope]))
-        for item in st.session_state.get(history_key, []):
-            theme.html_block(f"<div class='sx-chat-q'>Q: {theme.esc(item['question'])}</div>"
-                             f"<div class='sx-side-note'>{theme.esc(item['scope'])}</div>")
+    key = f"_g_chat_{mode}"
+    theme.header("Ask SentinelAI", "Answers come from the stored evidence of this mode and name their sources. "
+                                   "The assistant cannot change anything.")
+    status, error = assistant_status()
+    if error:
+        theme.banner(error, "error")
+        return
+    if not status["installed"]:
+        _install_note()
+        return
+    if not status["llm_configured"]:
+        st.caption("No language model is connected, so you get the most relevant evidence instead of written answers. "
+                   "To change that, put a free GROQ_API_KEY from console.groq.com into the file .env and restart.")
+    incident, about = st.session_state.get("_keep_incident_id"), None
+    if incident:
+        about = st.radio("About", ["general", "incident"], horizontal=True, key=f"ask-scope-{mode}", format_func={
+            "general": "Everything in this session", "incident": f"Selected incident ({incident})"}.get)
+    history = st.session_state.setdefault(key, [])
+    question = st.chat_input("Ask about alerts, incidents, blocks or how SentinelAI works", max_chars=500)
+    if not history and not question:
+        for i, text in enumerate(EXAMPLES):
+            if st.button(text, key=f"ask-example-{i}"):
+                question = text
+    if question:
+        with st.chat_message("user", avatar=":material/person:"):
+            st.markdown(_plain(question))
+        with st.spinner("Searching the evidence" if status["index_built"] else
+                        "Preparing the evidence index. The first question can take a minute"):
+            result, problem = ask(question, incident if about == "incident" else None)
+        history.insert(0, {"question": question, "scope": about or "general", "result": result, "error": problem})
+        del history[HISTORY:]
+        st.rerun()
+    for item in reversed(history):                       # the newest answer is next to the question box
+        with st.chat_message("user", avatar=":material/person:"):
+            st.markdown(_plain(item["question"]))
+        with st.chat_message("assistant", avatar=":material/shield:"):
             if item["error"]:
                 theme.banner(item["error"], "error")
             else:
-                render_result(item["result"], compact=True)
-        if st.session_state.get(history_key) and st.button("Clear answers", key=f"side-ask-clear-{mode}"):
-            st.session_state[history_key] = []
-            st.rerun()
+                render_result(item["result"])
+    if history and st.button("Clear answers", key=f"ask-clear-{mode}"):
+        st.session_state[key] = []
+        st.rerun()
+
+
+def floating_panel() -> None:
+    """The assistant as a round button in the bottom-right corner; the panel opens above it."""
+    with st.container(key="assistant-fab"):
+        with st.popover("Ask SentinelAI", icon=":material/forum:"):
+            _panel()
+
+
+def _panel() -> None:
+    mode = current_mode() or "demo"
+    history_key = f"_g_chat_{mode}"            # one history per mode: never mixed
+    theme.html_block('<div class="sx-side-title">AI Analyst Assistant</div>'
+                     '<div class="sx-side-note">Answers cite stored evidence. It cannot change anything.</div>')
+    status, error = assistant_status()
+    if error:
+        st.caption(error)
+        return
+    if not status["installed"]:
+        _install_note()
+        return
+    if not status["llm_configured"]:
+        st.caption("Shows the most relevant evidence. How to turn on written answers is on the Ask SentinelAI page.")
+    incident = st.session_state.get("_keep_incident_id")
+    scopes = (["incident", "general"] if incident else ["general"])
+    names = {"incident": f"Selected incident ({incident})", "general": "Everything in this session"}
+    scope = st.radio("About", scopes, format_func=names.get, key=f"side-ask-scope-{mode}")
+    st.text_area("Question", max_chars=500, height=80, key=f"side-ask-q-{mode}",
+                 placeholder="Why is the severity what it is?")
+    st.button("Ask", key=f"side-ask-go-{mode}", type="primary", use_container_width=True,
+              on_click=_side_ask, args=(mode, incident if scope == "incident" else None, names[scope]))
+    if not status["index_built"] and not st.session_state.get(history_key):
+        st.caption("The first question prepares the evidence index and can take a minute.")
+    for item in st.session_state.get(history_key, []):
+        theme.html_block(f"<div class='sx-chat-q'>Q: {theme.esc(item['question'])}</div>"
+                         f"<div class='sx-side-note'>{theme.esc(item['scope'])}</div>")
+        if item["error"]:
+            theme.banner(item["error"], "error")
+        else:
+            render_result(item["result"], compact=True)
+    if st.session_state.get(history_key) and st.button("Clear answers", key=f"side-ask-clear-{mode}"):
+        st.session_state[history_key] = []
+        st.rerun()

@@ -8,7 +8,7 @@ import streamlit as st
 
 from sentinelai.dashboard import theme
 from sentinelai.dashboard.client import ApiError
-from sentinelai.dashboard.views.common import client, fetch, system
+from sentinelai.dashboard.views.common import analyst_input, can, client, fetch, system
 
 RULE_FEATURE = {"R-MANY-PORTS-5MIN": "win5_distinct_dst_ports", "R-DNS-VOLUME-HIGH": "win5_dns_count",
                 "R-DNS-LARGE-QUERY": "win5_dns_avg_bytes"}
@@ -25,9 +25,10 @@ def _feedback_form() -> None:
         verdict = c2.radio("Verdict", ["rejected", "confirmed"], horizontal=False,
                            format_func={"rejected": "Reject (false positive)",
                                         "confirmed": "Confirm (true positive)"}.get)
-        analyst = c3.text_input("Analyst (self-reported)", max_chars=100, key="rules-analyst")
+        with c3:
+            analyst = analyst_input("rules-analyst")
         comment = st.text_input("Comment (optional)", max_chars=2000)
-        if st.form_submit_button("Record feedback", type="primary"):
+        if st.form_submit_button("Record feedback", type="primary", disabled=not can("analyst")):
             try:
                 _, row = client().post(f"/api/alerts/{alert_id.strip()}/feedback",
                                        {"verdict": verdict, "analyst": analyst, "comment": comment})
@@ -72,8 +73,9 @@ def render(embedded: bool = False) -> None:
 
     with st.form("rules-reset"):
         c1, c2 = st.columns([3, 1])
-        analyst = c1.text_input("Analyst (self-reported)", max_chars=100, key="rules-reset-analyst")
-        if c2.form_submit_button("Reset to the tuned thresholds"):
+        with c1:
+            analyst = analyst_input("rules-reset-analyst")
+        if c2.form_submit_button("Reset to the tuned thresholds", disabled=not can("administrator")):
             try:
                 _, body = client().post("/api/rules/reset", {"network": network, "analyst": analyst})
                 st.session_state["rules-flash"] = ("success", f"Reset: version {body['version']} restores the tuned "
@@ -95,7 +97,7 @@ def render(embedded: bool = False) -> None:
         chart = alt.Chart(plot).mark_line(point=True, interpolate="step-after").encode(
             x=theme.utc_axis("when:T", "Event time (UTC)" if event_based else "Event or recorded time (UTC)"), y=alt.Y("new_value:Q", title="Threshold"),
             color=alt.Color("rule_id:N", title="Rule"),
-            tooltip=["version", "rule_id", "old_value", "new_value", "source", "reason"])
+            tooltip=["version:Q", "rule_id:N", "old_value:Q", "new_value:Q", "source:N", "reason:N"])
         st.altair_chart(chart.facet(row=alt.Row("rule_id:N", title=None)).resolve_scale(y="independent"),
                         use_container_width=True)
         theme.section("Versioned change log")

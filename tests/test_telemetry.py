@@ -58,6 +58,8 @@ def test_available_netflow_adapter_reads_actual_fox_features_without_labels():
     from pathlib import Path
 
     path = Path(__file__).parents[1] / "data" / "processed" / "features_fox.csv.gz"
+    if not path.is_file():
+        pytest.skip("needs data/processed/features_fox.csv.gz (large, never committed)")
     first = next(NetflowFeatureAdapter(path, "fox").events())
     assert first.source_type == "netflow" and first.network == "fox"
     assert first.identifiers["flow_id"] == "f-fox-tcp_complete-0000000"

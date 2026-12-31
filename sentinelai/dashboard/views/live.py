@@ -33,7 +33,8 @@ def _status_panel(status: dict | None, counts: dict) -> None:
         theme.metric("Capture clock" if capture else "Replay clock (event time)", theme.fmt_ts(status.get("replay_clock")) or "not available",
                      f"capture {theme.fmt_ts(status.get('first_event'))} to {theme.fmt_ts(status.get('last_event'))}")
     with c[1]:
-        theme.metric("Flows per second", status.get("flows_per_s") or "not available", "wall clock")
+        theme.metric("Flows per second", "not available" if status.get("flows_per_s") is None else status["flows_per_s"],
+                     "average of the run")
     with c[2]:
         theme.metric("Alerts written", f"{status['alerts_written']:,}", f"{counts.get('Alert', 0):,} stored")
     with c[3]:
@@ -56,7 +57,7 @@ def _response(data: dict) -> None:
     planned = sorted({b["ip"] for b in data["blocklist"]})
     if real:
         theme.banner(f"Blocked now: {', '.join(real)}. Real firewall rule on the capture laptop. "
-                     "Undo it on the Response & Control page.", "error")
+                     "Undo it on the Response Center page.", "error")
     elif planned and not events:
         theme.banner(f"Blocked by the Response Agent: {', '.join(planned)}. Simulated only, no real rule.", "info")
     for e in reversed(events[-5:]):

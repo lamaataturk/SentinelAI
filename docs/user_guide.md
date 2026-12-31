@@ -80,7 +80,7 @@ Screenshots 15 to 18 show the result of real button presses on the synthetic dat
 * **Sidebar:** the page list, and three badges from `GET /api/health`: *API online* (or red *API offline*), the mode (`demo` or `live`) and the data source (*Agent output*, or a yellow *Demo data (synthetic)* badge for fixtures). **Refresh data** reloads the page.
 * **The dashboard only talks to the API** (`http://127.0.0.1:8000`). It never opens the SQLite file. If the API is down every page shows "Backend not reachable".
 * **Missing values** are shown as "not available" or "not recorded", never as 0. Severity colours always come with a text label. All time axes are UTC.
-* **Analyst names are self-reported.** There is no login. Whatever you type in an analyst box is stored as text.
+* **Decisions are recorded under the signed-in administrator.** Entries made before 30 Dec 2026 hold self-reported names.
 * **Demo banner:** with the fixtures (`python scripts/init_demo.py`) every page shows "DEMONSTRATION DATA". Agent output (live runs) has no banner.
 
 ## 4. The analyst pages
@@ -135,7 +135,7 @@ What the Response Agent did, after rating severity, on the **simulated** enforce
 
 **Counters:** Actions (all, simulated), Active (in force on the simulated layer), Waiting for you (held because the target is a critical asset), Undone (by an analyst).
 
-**Filters:** type your name in *Analyst name* (self-reported) and choose one incident or *All incidents*. Cards are sorted: waiting for confirmation first, then active, then undone.
+**Filters:** choose one incident or *All incidents*. Cards are sorted: waiting for confirmation first, then active, then undone.
 
 **Each action card** shows the action and its target (for example `raise_monitoring on 172.17.130.196`), the incident, the catalogue rule (`CONTAIN-LOW-LOG`, `CONTAIN-LOW-WATCH`, …), the reason, the evidence it cites (incident, assessment, alerts), its status and severity. **History and how to undo** lists every operation on that action (who, when, why, message ID) and the exact undo instructions, both for the dashboard and for the API (`12_containment_history.png`).
 
@@ -186,5 +186,11 @@ Synthetic run at x600 (from the table on the page and the `run_live.py` console)
 * **Can the system block a real IP?** No. All containment is rows in `sim_*` tables of the SQLite file. Undo, Confirm and Decline only change those rows and add an analyst message.
 * **Why is everything Low?** Detector alerts only give weak technique support, and the severity policy needs strong (analyst-reviewed) evidence for Medium or higher. The *Raise the severity* form is the designed path upward.
 * **What stops the adaptive rules from being poisoned?** The floor is the tuned value, there is a hard ceiling, a +10% step limit per update, flagged flows are never learned, one host cannot set the threshold, and a drift guard stops repeated rises. Everything is logged and one click resets it.
-* **Who can press these buttons?** Anyone who can open the page: there is no authentication, and both servers listen on `127.0.0.1` only. That is a stated limitation of the prototype.
+* **Who can press these buttons?** Only a signed-in administrator. Both servers listen on `127.0.0.1` only.
 * **How do you know nobody edited the message log?** Each message is hash-chained to the one before it (`GET /api/audit` recomputes the chain); see `architecture.md`.
+
+## Exports, evaluation and the language model (31 Dec 2026)
+
+* **Report as PDF:** *Reports*, or *View report* on the Live Monitor, then **Download PDF**. It holds the same text as the stored report.
+* **Model evaluation:** *System*, first tab. Measured on recorded networks the model never saw. Your own traffic has no labels, so no accuracy can be stated for it.
+* **Written answers (optional):** without a key *Ask SentinelAI* shows the stored evidence that fits the question. For written answers copy `.env.example` to `.env`, put your free key from console.groq.com after `GROQ_API_KEY=` and restart. `.env` is never committed and the key never reaches the browser. Questions and the matching evidence, including IP addresses, are then sent to Groq.

@@ -189,7 +189,9 @@ def test_mixed_capture_accounts_for_every_alert(tmp_path):
     assert routine == noise_ids                                   # only the RF noise is filtered
     attack_ids = {m["message_id"] for m in exfil() + scan(start_s=40 * 3600)}
     assert attack_ids <= {x for u in latest.values() for x in u["alert_ids"]}
-    assert {a["severity"] for a in memory.read("Assessment")} == {"Low"}
+    rated = {(a["severity"], a["policy_rule_id"]) for a in memory.read("Assessment")}
+    assert ("Medium", "SEV-CORROBORATED-SCAN") in rated                         # the scan
+    assert all(s == "Low" for s, rule in rated if rule != "SEV-CORROBORATED-SCAN")   # not the DNS transfer
 
 
 def test_switching_the_exception_off_reproduces_version_2(tmp_path):

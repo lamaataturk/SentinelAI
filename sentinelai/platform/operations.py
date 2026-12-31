@@ -20,9 +20,10 @@ from contextlib import closing
 
 from sentinelai.detection.adaptive import DEFAULT_BOUNDS, ThresholdStore
 from sentinelai.platform.metadata import get_meta, message_count
+from sentinelai.platform.monitor import blocks, run_state
 from sentinelai.platform.timing import TimingStore, latency_report, results_table
 from sentinelai.response.containment import (ContainmentError, action_states, analyst_decision,
-                                             containment_report)
+                                             containment_report, settled_status)
 from sentinelai.response.enforcement import SimulatedEnforcement
 from sentinelai.investigation.live import InvestigationAgent
 from sentinelai.platform.live import EventDispatcher
@@ -76,7 +77,7 @@ class Operations:
                                    if m["message_type"] == "ContainmentAction" else
                                    f"{len(m.get('alert_ids', []))} alerts, {m.get('status')}"
                                    if m["message_type"] == "IncidentUpdate" else m.get("requested_by_reason"))})
-        return {"status": status, "counts": counts, "recent_alerts": recent_alerts,
+        return {"status": status, "run_state": self.service.run_state(), "counts": counts, "recent_alerts": recent_alerts,
                 "recent_messages": recent_other, "lab_firewall": firewall_state(self.db_path),
                 "blocklist": self.enforcement.blocklist(),
                 "note": ("Real packets captured on a lab network, turned into flows as they arrive."
@@ -123,13 +124,14 @@ class Operations:
     def containment(self, incident_id: str | None = None) -> dict:
         messages = [m for m in self.memory.read("ContainmentAction")
                     if incident_id is None or m["incident_id"] == incident_id]
+        firewall, ended = firewall_state(self.db_path), self._capture_ended()
         items = []
         for state in action_states(messages).values():
             first, latest = state["first"], state["latest"]
             items.append({
                 "action_id": state["action_id"], "incident_id": first["incident_id"], "action": first["action"],
                 "target": first["target"], "catalogue_rule": first["catalogue_rule"],
-                "severity": latest["severity"], "status": state["status"], "operation": latest["operation"],
+                "severity": latest["severity"], "status": settled_status(state, firewall, ended), "operation": latest["operation"],
                 "requires_confirmation": first["requires_confirmation"], "reason": first["reason"],
                 "undo": first["undo"], "evidence_refs": first["evidence_refs"],
                 "technique_ids": first["technique_ids"], "first_at": first["created_at"],
@@ -137,21 +139,30 @@ class Operations:
                 "history": [{"message_id": m["message_id"], "operation": m["operation"], "producer": m["producer"],
                              "analyst": m["analyst"], "created_at": m["created_at"], "reason": m["reason"]}
                             for m in state["history"]]})
-        firewall = firewall_state(self.db_path)
+        in_force = {i["action_id"] for i in items if i["status"] == "active"}
         return {"items": items, "total": len(items), "lab_firewall": firewall,
-                "firewall_rules": self.enforcement.firewall_rules(),
-                "blocklist": self.enforcement.blocklist(),
+                "firewall_rules": [r for r in self.enforcement.firewall_rules() if r["action_id"] in in_force],
+                "blocklist": [b for b in self.enforcement.blocklist() if b["action_id"] in in_force],
                 "notifications": self.enforcement.notifications(),
+                "run_state": self.service.run_state(), "blocks": blocks(self.service),
                 "note": ("Live lab run: blocks are also copied to the capture laptop's own firewall, only for the lab "
                          "address it was started with. Every other action is simulated." if firewall["events"] else
                          "Simulated enforcement layer only: no real firewall, host or network is changed.")}
 
     def incident_containment(self, incident_id: str) -> dict:
         out = self.containment(incident_id)
-        out["report"] = containment_report(self.memory, incident_id)
+        out["report"] = containment_report(self.memory, incident_id, firewall_state(self.db_path), self._capture_ended())
         return out
 
+    def _capture_ended(self) -> bool:
+        """True for a live packet capture that is over. Demo data and replays have no capture that could end."""
+        return run_state(self.service)["capture"] in ("stopped", "failed", "disconnected")
+
     def decide(self, action_id: str, decision: str, analyst: str = "", comment: str = "") -> dict:
+        state = action_states([m for m in self.memory.read("ContainmentAction") if m["action_id"] == action_id]).get(action_id)
+        if state and state["status"] != "undone" and self._capture_ended() and settled_status(
+                state, firewall_state(self.db_path), True) != "active":
+            raise ContainmentError(409, "This capture has ended, so the action is no longer in force. Nothing to change.")
         return analyst_decision(self.memory, self.enforcement, action_id, decision, analyst, comment)
 
     # ------------------------------------------------------------------ reviewed evidence (Low -> higher)

@@ -33,7 +33,7 @@ def _table(items: list[dict]) -> pd.DataFrame:
 
 
 def _score_chart(rows: list[dict]) -> alt.Chart:
-    df = pd.DataFrame(rows)
+    df = pd.DataFrame(rows, columns=["low", "high", "detector", "alerts"])
     df["method"] = df["detector"].map(lambda d: METHOD_NAMES.get(d, d))
     return alt.Chart(df).mark_bar().encode(
         x=alt.X("low:Q", title="Random Forest score", scale=alt.Scale(domain=[0, 1])),
@@ -43,15 +43,18 @@ def _score_chart(rows: list[dict]) -> alt.Chart:
                         scale=alt.Scale(domain=[METHOD_NAMES[k] for k in theme.METHOD_COLORS],
                                         range=list(theme.METHOD_COLORS.values())),
                         legend=alt.Legend(orient="bottom")),
-        tooltip=[alt.Tooltip("low:Q", title="from"), alt.Tooltip("high:Q", title="to"), "method", "alerts"],
+        tooltip=[alt.Tooltip("low:Q", title="from"), alt.Tooltip("high:Q", title="to"), "method:N", "alerts:Q"],
     ).properties(height=230, width="container")
 
 
 def _hosts_chart(rows: list[dict], title: str) -> alt.Chart:
-    df = pd.DataFrame(rows)
+    # Explicit types everywhere: Altair cannot guess them for an empty table, and live data starts empty.
+    df = pd.DataFrame([{"ip": str(r["ip"]), "alerts": r["alerts"]} for r in rows or []
+                       if isinstance(r, dict) and r.get("ip") and isinstance(r.get("alerts"), (int, float))],
+                      columns=["ip", "alerts"])
     return alt.Chart(df).mark_bar(color=theme.CHART_COLORS[1], height=14).encode(
         x=alt.X("alerts:Q", title=title), y=alt.Y("ip:N", sort="-x", title=None, axis=alt.Axis(labelOverlap=False)),
-        tooltip=["ip", "alerts"]).properties(height=230, width="container")
+        tooltip=[alt.Tooltip("ip:N", title="address"), alt.Tooltip("alerts:Q", title="alerts")]).properties(height=230, width="container")
 
 
 def _activity(stats: dict, detection: dict) -> None:
@@ -73,7 +76,7 @@ def _activity(stats: dict, detection: dict) -> None:
             st.altair_chart(alt.Chart(df).mark_bar(color=theme.CHART_COLORS[0]).encode(
                 x=theme.utc_axis("start:T", "Time (UTC)"), y=alt.Y("alerts:Q", title="Alerts"),
                 tooltip=[alt.Tooltip("utcyearmonthdatehoursminutes(start):T", format="%Y-%m-%d %H:%M",
-                                     title="period start (UTC)"), "alerts"]).properties(
+                                     title="period start (UTC)"), "alerts:Q"]).properties(
                 height=230, width="container"))
     for col, name, rows, title in zip(st.columns(2), ("Busiest sources", "Busiest destinations"),
                                       (detection["top_sources"], detection["top_targets"]),
@@ -122,12 +125,95 @@ def _fusion_and_curves(data: dict) -> None:
                      hide_index=True)
 
 
+def held_out() -> None:
+    """The trained model on recorded networks it never saw. The same in Demo and Live Mode; never fixture numbers."""
+    data = fetch("/api/evaluation")["held_out"]
+    rows = pd.DataFrame(data["per_network"] or [])
+    theme.section("Detection results on unseen networks")
+    if rows.empty:
+        theme.empty("Not evaluated on this computer. Run: python scripts/evaluate_detection.py (needs the AIT feature files).")
+        return
+    manifest = data["manifest"] or {}
+    total = rows[rows["network"] == "ALL TEST"].set_index("approach")
+    deployed = manifest.get("deployed_policy") if manifest.get("deployed_policy") in total.index else next(
+        (a for a in total.index if a.startswith("Hybrid OR")), total.index[0])
+    names = {deployed: "Detection Agent (forest or rules)"}
+    for a in total.index:
+        if a not in names:
+            names[a] = ("Until 31 Dec 2026: " + ("rules" if a.startswith("Rules") else "forest or rules") if "until 31 Dec" in a else
+                        "Random Forest alone" if a.startswith("RF no IP") else "Rules alone" if a.startswith("Rules") else
+                        "Forest and rules agree" if a.startswith("Hybrid AND") else a)
+    st.caption(f"{manifest.get('test_flows', int(total.iloc[0][['tp', 'fp', 'fn', 'tn']].sum())):,} recorded flows of five "
+               "simulated company networks (AIT): fox, harrison, wardbeck, wheeler, wilson. They were never used for training "
+               "or tuning. Your own live traffic has no labels, so no accuracy can be stated for it."
+               + (f" Measured {manifest['created_at'][:10]}." if manifest else ""))
+    if manifest and not manifest.get("model_is_deployed"):
+        theme.banner("These results were measured with another model file than the one installed here. Run "
+                     "python scripts/evaluate_detection.py to measure this one.", "warn")
+    pick = st.selectbox("Detector", list(names), format_func=names.get, key="eval-held-approach")
+    row = total.loc[pick]
+    for column, (label, key, note) in zip(st.columns(5), (
+            ("Accuracy", "accuracy", "all flows judged correctly"), ("Precision", "precision", "alerts that are real attacks"),
+            ("Recall", "recall", "attack flows found"), ("F1", "f1", "balance of the two"),
+            ("False-positive rate", "false_positive_rate", "normal flows flagged"))):
+        with column:
+            theme.metric(label, f"{row[key]:.1%}" if key != "f1" else f"{row[key]:.3f}", note)
+    left, right = st.columns([2, 3])
+    with left:
+        theme.section("Confusion matrix")
+        st.dataframe(pd.DataFrame({"Predicted normal": [f"{int(row['tn']):,}", f"{int(row['fn']):,}"],
+                                   "Predicted attack": [f"{int(row['fp']):,}", f"{int(row['tp']):,}"]},
+                                  index=["Actually normal", "Actually attack"]))
+    with right:
+        theme.section("Per network")
+        nets = rows[(rows["approach"] == pick) & (rows["network"] != "ALL TEST")]
+        st.dataframe(nets[["network", "accuracy", "precision", "recall", "f1", "false_positive_rate"]].round(3), hide_index=True)
+    theme.section("All detectors")
+    st.dataframe(total.rename(index=names)[["accuracy", "precision", "recall", "f1", "false_positive_rate", "tp", "fp", "fn", "tn"]]
+                 .reset_index().rename(columns={"approach": "detector"}).round(3), hide_index=True)
+    st.caption("Wardbeck shows the model's limit: more than half of its alerts there are false. Accuracy looks high because most "
+               "flows are normal, so read precision and recall first.")
+    if fox := data.get("fox_replay"):
+        _fox(fox)
+    c1, c2 = st.columns(2)
+    for column, title, key, first, prefix in ((c1, "Recall per attack step", "recall_per_attack", "attack_label", "recall "),
+                                              (c2, "Where false positives come from", "false_positives_by_type", "benign_label",
+                                               "false positives ")):
+        frame = pd.DataFrame(data[key] or [])
+        if not frame.empty and prefix + pick in frame.columns:
+            with column:
+                theme.section(title)
+                value = prefix.strip()
+                frame = frame[[first, "flows", prefix + pick]].rename(columns={prefix + pick: value})
+                frame = frame[frame[value] > 0].sort_values(value, ascending=False) if value != "recall" else frame
+                st.dataframe(frame.round(3), hide_index=True, height=320)
+
+
+def _fox(fox: dict) -> None:
+    before, after = fox["before"], fox["after"]
+    theme.section("FOX replay: recorded AIT data, before and after the audit")
+    big = lambda x: max(x["incidents"], key=lambda i: i["alerts"])  # noqa: E731
+    rows = [("Alerts", f"{before['alerts']:,}", f"{after['alerts']:,}"),
+            ("Attack flows found", f"{before['metrics']['tp']:,}", f"{after['metrics']['tp']:,}"),
+            ("False alarms", f"{before['metrics']['fp']:,}", f"{after['metrics']['fp']:,}"),
+            ("Missed attack flows", f"{before['metrics']['fn']:,}", f"{after['metrics']['fn']:,}"),
+            ("Precision", f"{before['metrics']['precision']:.2%}", f"{after['metrics']['precision']:.2%}"),
+            ("Recall", f"{before['metrics']['recall']:.2%}", f"{after['metrics']['recall']:.2%}"),
+            ("False-positive rate", f"{before['metrics']['false_positive_rate']:.2%}", f"{after['metrics']['false_positive_rate']:.2%}"),
+            ("Largest incident", f"{big(before)['alerts']:,} alerts, {big(before)['severity']}",
+             f"{big(after)['alerts']:,} alerts, {big(after)['severity']}")]
+    st.dataframe(pd.DataFrame(rows, columns=["", "Before", "After"]), hide_index=True)
+    st.caption(f"{fox['dataset']}. {after['attack_flows']:,} of its {after['flows']:,} flows really are attack traffic: one host scans "
+               f"the whole network. {after['bursts']} bursts of alerts share that host, so one incident is right. No alert is "
+               "counted twice.")
+
+
 def _evaluation() -> None:
     data = fetch("/api/evaluation")
     demo = bool(data.get("demonstration"))
     if demo:
         theme.banner("Demo numbers only, to show how the evaluation works. They are not the trained "
-                     "Random Forest's performance; Live mode shows the real results.", "demo")
+                     "Random Forest's performance; the held-out results above are.", "demo")
     else:
         theme.banner("Evaluation only. These results compare the detector with AIT's ground-truth labels from the "
                      "offline evaluation scripts. The agents never read labels.", "info")

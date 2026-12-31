@@ -7,9 +7,10 @@ import streamlit as st
 
 from sentinelai.dashboard import nav, theme
 from sentinelai.dashboard.client import ApiError
-from sentinelai.dashboard.views.common import analyst_input, client, fetch, system
+from sentinelai.dashboard.views.common import analyst_input, can, client, fetch, may_contain, system
 
-STATUS_COLORS = {"active": "#F87171", "waiting for confirmation": "#FBBF24", "undone": "#94A3B8"}
+STATUS_COLORS = {"active": "#F87171", "waiting for confirmation": "#FBBF24", "undone": "#94A3B8", "ended": "#60A5FA", "failed": "#EF4444"}
+STATUS_TEXT = {"ended": "no longer in force", "failed": "failed, not enforced"}
 
 
 def _decide(action_id: str, decision: str, analyst: str, comment: str) -> None:
@@ -25,7 +26,20 @@ def _decide(action_id: str, decision: str, analyst: str, comment: str) -> None:
         st.session_state["ct-flash"] = ("error", f"Not done: {exc.detail}")
 
 
-def _action(item: dict, analyst: str) -> None:
+STEP_WORDS = {"done": "✓", "failed": "✕", "waiting": "…", "simulated": "simulated", "verified": "✓ verified",
+              "not_measured": "not measured", "not_effective": "✕ not effective"}
+
+
+def _lifecycle(block: dict) -> None:
+    """Decision, request, firewall, verification and removal, each only from its own record."""
+    with st.expander(f"Response steps: {block['status_text']}", expanded=block["real"]):
+        for s in block["steps"]:
+            theme.html_block(f"<div class='sx-tl-text'><b>{theme.esc(s['label'])}</b> {theme.esc(STEP_WORDS[s['state']])} "
+                             f"<span class='sx-tl-time'>{theme.esc(theme.fmt_ts(s['at']))}</span></div>"
+                             f"<div class='sx-muted'>{theme.esc(s['text'])}</div>")
+
+
+def _action(item: dict, analyst: str, block: dict | None = None) -> None:
     target = item["target"]["value"] or "no target"
     with st.container(border=True):
         c1, c2 = st.columns([4, 1.4])
@@ -36,9 +50,11 @@ def _action(item: dict, analyst: str) -> None:
                 f"<div class='sx-rec-reason'>{theme.esc(item['reason'])}</div>"
                 + "".join(theme.chip(r) for r in item["evidence_refs"][:8]))
         with c2:
-            theme.html_block(theme.badge(item["status"], STATUS_COLORS.get(item["status"], "#64748B"))
+            theme.html_block(theme.badge(STATUS_TEXT.get(item["status"], item["status"]), STATUS_COLORS.get(item["status"], "#64748B"))
                              + theme.severity_badge(item["severity"])
                              + f"<div class='sx-muted'>{theme.esc(theme.fmt_ts(item['last_at']))}</div>")
+        if block:
+            _lifecycle(block)
         with st.expander("History and how to undo"):
             for h in item["history"]:
                 who = h["producer"] if not h["analyst"] else f"analyst {h['analyst']}"
@@ -46,7 +62,7 @@ def _action(item: dict, analyst: str) -> None:
                             f"(`{h['message_id']}`)")
             st.caption(item["undo"])
         key = item["action_id"]
-        if item["status"] == "undone":
+        if item["status"] in ("undone", "ended", "failed") or not may_contain():
             return
         comment = st.text_input("Comment (optional)", key=f"ct-comment-{key}", max_chars=2000)
         b1, b2, _ = st.columns([1, 1, 4])
@@ -64,6 +80,8 @@ def _action(item: dict, analyst: str) -> None:
 
 def _review_form(incident_id: str, analyst: str) -> None:
     """Low -> higher: confirm a technique with the log you checked (sentinelai/platform/review_escalation.py)."""
+    if not can("analyst"):
+        return
     theme.section(f"Raise the severity with reviewed evidence · {incident_id}")
     try:
         options = client().get(f"/api/incidents/{incident_id}/review-options")
@@ -119,6 +137,10 @@ def _review_form(incident_id: str, analyst: str) -> None:
             st.rerun()
 
 
+def _blocks(data: dict) -> dict:
+    return {b["action_id"]: b for b in data.get("blocks", [])}
+
+
 def _flash() -> None:
     if flash := st.session_state.pop("ct-flash", None):
         {"success": st.success, "warning": st.warning}.get(flash[0], st.error)(flash[1])
@@ -128,18 +150,19 @@ def _metrics(items: list[dict]) -> None:
     counts = {s: sum(i["status"] == s for i in items) for s in STATUS_COLORS}
     c = st.columns(4)
     with c[0]:
-        theme.metric("Actions", len(items), "simulated")
+        theme.metric("Actions", len(items), "by the Response Agent")
     with c[1]:
-        theme.metric("Active", counts["active"], "in force on the simulated layer", STATUS_COLORS["active"])
+        theme.metric("Active", counts["active"], "in force now", STATUS_COLORS["active"])
     with c[2]:
-        theme.metric("Waiting for you", counts["waiting for confirmation"], "critical asset",
+        theme.metric("Waiting for you", counts["waiting for confirmation"], "needs approval",
                      STATUS_COLORS["waiting for confirmation"])
     with c[3]:
-        theme.metric("Undone", counts["undone"], "by an analyst", STATUS_COLORS["undone"])
+        theme.metric("Over", counts["undone"] + counts["ended"] + counts["failed"],
+                     f"{counts['undone']} undone, {counts['ended']} ended with the capture", STATUS_COLORS["undone"])
 
 
 def _ordered(items: list[dict]) -> list[dict]:
-    order = {"waiting for confirmation": 0, "active": 1, "undone": 2}
+    order = {"waiting for confirmation": 0, "active": 1, "failed": 2, "ended": 3, "undone": 4}
     return sorted(items, key=lambda i: (order.get(i["status"], 3), i["action"] in ("log_only", "raise_monitoring"),
                                        i["incident_id"], i["first_at"]))
 
@@ -184,7 +207,7 @@ def _incident_view(incident_id: str) -> None:
         theme.empty("The Response Agent took no containment action for this incident.")
     else:
         for item in _ordered(items):
-            _action(item, analyst)
+            _action(item, analyst, _blocks(data).get(item["action_id"]))
         enforcement(data)
     _review_form(incident_id, analyst)
     if data.get("report"):
@@ -205,7 +228,7 @@ def approvals() -> None:
         for item in _ordered(waiting):
             _action(item, analyst)
     else:
-        theme.empty("No simulated action is waiting for confirmation.")
+        theme.empty("No action is waiting for confirmation.")
     pending = fetch("/api/reviews/pending")["items"]
     theme.section(f"Recommendations waiting for a human decision ({len(pending)})")
     if not pending:
@@ -237,7 +260,7 @@ def audit_history() -> None:
              "target": i["target"]["value"], "incident": i["incident_id"],
              "by": h["producer"] if not h["analyst"] else f"analyst {h['analyst']}", "reason": h["reason"],
              "message": h["message_id"]} for i in data["items"] for h in i["history"]]
-    theme.section(f"Containment history ({len(rows)} entries, simulated layer)")
+    theme.section(f"Containment history ({len(rows)} entries)")
     if rows:
         st.dataframe(pd.DataFrame(sorted(rows, key=lambda r: r["time (UTC)"], reverse=True)), hide_index=True,
                      use_container_width=True)
@@ -255,7 +278,7 @@ def audit_history() -> None:
 
 
 def render(incident_id: str | None = None, embedded: bool = False, show_enforcement: bool = True) -> None:
-    """All containment actions (Response & Control), or one incident's (incident workspace)."""
+    """All containment actions (Response Center), or one incident's (incident workspace)."""
     sys_info = system()
     if not embedded:
         theme.header("Containment",
@@ -272,15 +295,14 @@ def render(incident_id: str | None = None, embedded: bool = False, show_enforcem
     items = data["items"]
     _metrics(items)
     if not items:
-        theme.empty("No containment actions in this database. Run the live pipeline (scripts/run_live.py) or the "
-                    "Response Agent with a ContainmentEngine.")
+        theme.empty("The Response Agent has not acted in this session.")
         return
     analyst = analyst_input("ct-analyst")
     incidents = sorted({i["incident_id"] for i in items})
     pick = st.selectbox("Incident", ["All incidents"] + incidents, key="ct-incident")
     shown = [i for i in items if pick == "All incidents" or i["incident_id"] == pick]
     for item in _ordered(shown):
-        _action(item, analyst)
+        _action(item, analyst, _blocks(data).get(item["action_id"]))
 
     if show_enforcement:
         enforcement(data)

@@ -181,3 +181,34 @@ def test_evaluation_shows_fusion_training_results_and_roc():
     at.run()
     assert not at.exception, [e.value for e in at.exception]
     assert len(at.dataframe) == 3 and "area under the curve 0.979" in _text(at)
+
+
+@pytest.mark.parametrize("rows", [[], None, [{"ip": None, "alerts": 3}, {"alerts": 1}, {"ip": "10.0.0.1", "alerts": "x"}, "bad"],
+                                  [{"ip": "10.0.0.1", "alerts": 2}]])
+def test_hosts_chart_has_explicit_types_for_empty_and_broken_rows(rows):
+    """Altair raised "Unable to determine data type for the field ip" on an empty live session."""
+    from sentinelai.dashboard.views.alerts import _hosts_chart, _score_chart
+    spec = _hosts_chart(rows, "Alerts").to_dict()
+    assert {t["field"]: t["type"] for t in spec["encoding"]["tooltip"]} == {"ip": "nominal", "alerts": "quantitative"}
+    assert _score_chart([]).to_dict()
+
+
+def test_a_flow_rate_of_zero_is_shown_as_zero(live_api, demo_settings):
+    status = {"state": "running", "network": "lab", "speed": 1.0, "source_kind": "capture", "flows_total": 0,
+              "flows_processed": 0, "alerts_written": 0, "flows_per_s": 0.0, "updated_at": "2026-12-25T13:00:00Z", "note": ""}
+    set_meta(demo_settings.db_path, "live_status", json.dumps(status))
+    at = _page("live", live_api)
+    metric = next(m.value for m in at.markdown if "Flows per second" in m.value)
+    assert "not available" not in metric
+
+
+def test_one_page_run_asks_for_the_same_data_once(live_api, monkeypatch):
+    from sentinelai.dashboard.client import ApiClient
+    client, calls = ApiClient(live_api), []
+    original = client._call
+    monkeypatch.setattr(client, "_call", lambda m, p, **k: calls.append((m, p)) or original(m, p, **k))
+    first = client.get("/api/system")
+    first["mode"] = "changed by a view"
+    assert client.get("/api/system")["mode"] == "demo" and len(calls) == 1
+    client.get("/api/system", fresh=True)
+    assert len(calls) == 2

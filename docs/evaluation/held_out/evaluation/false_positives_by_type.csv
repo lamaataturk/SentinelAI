@@ -1,0 +1,26 @@
+benign_label,flows,false positives RF no IP (deployed),false positives Rules-only (tuned),false positives Hybrid OR (RF no IP (deployed)),false positives Hybrid AND (RF no IP (deployed)),"false positives Rules-only (DNS rules on every flow, until 31 Dec 2026)","false positives Hybrid OR (DNS rules on every flow, until 31 Dec 2026)"
+benign DNS,534898,86216,115447,145392,56271,115447,145392
+proxy,514101,2,0,2,0,160,162
+HTTPS,319139,187,58,195,50,89913,90050
+browsing/update,205596,165,112,166,111,10407,10461
+HTTP(S) DMZ,123541,0,0,0,0,0,0
+benign_share,65910,0,0,0,0,0,0
+NTP,53570,0,7,7,0,6852,6852
+HTTP(S) intra,29666,1,0,1,0,0,1
+NetBIOS,23933,0,0,0,0,11273,11273
+mDNS,22748,0,0,0,0,4,4
+mail,22196,4,0,4,0,345,349
+QUIC,20393,29,29,29,29,883,883
+mDNSv6,17333,0,0,0,0,0,0
+HTTP,10348,2,0,2,0,4642,4644
+bootp,6485,0,0,0,0,56,56
+monitoring,3139,0,0,0,0,369,369
+broken flow - benign,2653,17,0,17,0,259,276
+systemd-resolver (local),1844,0,5,5,0,5,5
+OpenVPN,1648,2,2,2,2,2,2
+benign DNS - attacker requesting updates,308,0,0,0,0,0,0
+DNS,108,0,0,0,0,0,0
+SSH,100,42,43,44,41,49,50
+STUN VoIP,43,6,7,7,6,7,7
+GoogleDNS,30,0,2,2,0,2,2
+update/command on unassigned port,10,0,0,0,0,0,0

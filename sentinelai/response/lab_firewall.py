@@ -174,6 +174,15 @@ class LabFirewall:
         self.rules.clear()
 
 
+def record_removed(db_path, detail: str) -> None:
+    """After a capture died, another process removed its rules: write that down for every address still blocked."""
+    at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    rows = [(ip, "unblocked", detail, at) for ip in firewall_state(db_path)["blocked"]]
+    if rows:
+        with closing(sqlite3.connect(str(db_path), timeout=30)) as conn, conn:
+            conn.executemany("INSERT INTO lab_firewall (ip, event, detail, at) VALUES (?, ?, ?, ?)", rows)
+
+
 def firewall_state(db_path) -> dict:
     """What the dashboard shows: addresses with a real rule now, and every change."""
     conn = connect_readonly(str(db_path))
